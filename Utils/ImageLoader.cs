@@ -43,6 +43,25 @@ public static class ImageLoader
         }
     }
 
+    public static Bitmap FitToCanvas(Bitmap source, int canvasSize)
+    {
+        if (canvasSize < 16) canvasSize = 16;
+        var bmp = new Bitmap(canvasSize, canvasSize, PixelFormat.Format32bppPArgb);
+        using var g = Graphics.FromImage(bmp);
+        g.Clear(Color.Transparent);
+        g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+        g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+        g.SmoothingMode = SmoothingMode.HighQuality;
+
+        double scale = Math.Min(1.0, Math.Min((double)canvasSize / source.Width, (double)canvasSize / source.Height));
+        int w = Math.Max(1, (int)Math.Round(source.Width * scale));
+        int h = Math.Max(1, (int)Math.Round(source.Height * scale));
+        int x = (canvasSize - w) / 2;
+        int y = (canvasSize - h) / 2;
+        g.DrawImage(source, new Rectangle(x, y, w, h), 0, 0, source.Width, source.Height, GraphicsUnit.Pixel);
+        return bmp;
+    }
+
     public static Bitmap CreateThumbnail(string path, int maxSize)
     {
         if (maxSize < 16) maxSize = 16;

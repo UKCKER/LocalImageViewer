@@ -138,13 +138,14 @@ public partial class PreviewForm : Form, IMessageFilter
             if (pw <= vw && ph <= vh)
             {
                 panelView.AutoScrollMinSize = Size.Empty;
+                panelView.AutoScrollPosition = new Point(0, 0);
                 pictureBox1.Location = new Point(Math.Max(0, (vw - pw) / 2), Math.Max(0, (vh - ph) / 2));
             }
             else
             {
                 panelView.AutoScrollMinSize = new Size(pw, ph);
-                pictureBox1.Location = new Point(0, 0);
                 panelView.AutoScrollPosition = new Point(0, 0);
+                pictureBox1.Location = new Point(0, 0);
             }
             lblZoomStatus.Text = $"{_zoom * 100:0}%";
             pictureBox1.Cursor = pw > vw || ph > vh ? Cursors.Hand : Cursors.Default;
@@ -181,6 +182,7 @@ public partial class PreviewForm : Form, IMessageFilter
             if (pw <= vw && ph <= vh)
             {
                 panelView.AutoScrollMinSize = Size.Empty;
+                panelView.AutoScrollPosition = new Point(0, 0);
                 pictureBox1.Location = new Point(Math.Max(0, (vw - pw) / 2), Math.Max(0, (vh - ph) / 2));
             }
             else
@@ -251,6 +253,18 @@ public partial class PreviewForm : Form, IMessageFilter
     {
         if (_baseBitmap == null) return;
 
+        bool fit = _fitMode;
+        double centerU = 0.5, centerV = 0.5;
+        if (!fit && _displayBitmap != null)
+        {
+            int vw = panelView.ClientSize.Width;
+            int vh = panelView.ClientSize.Height;
+            double dispW = _displayBitmap.Width * _zoom;
+            double dispH = _displayBitmap.Height * _zoom;
+            centerU = Math.Clamp((-panelView.AutoScrollPosition.X + vw / 2.0) / dispW, 0.0, 1.0);
+            centerV = Math.Clamp((-panelView.AutoScrollPosition.Y + vh / 2.0) / dispH, 0.0, 1.0);
+        }
+
         _rotation = (_rotation + 90) % 360;
         Bitmap rotated = _rotation == 0 ? _baseBitmap : _transformService.Rotate(_baseBitmap, _rotation);
 
@@ -260,8 +274,37 @@ public partial class PreviewForm : Form, IMessageFilter
         _displayBitmap = rotated;
         pictureBox1.Image = _displayBitmap;
 
-        if (_fitMode) ApplyFit();
-        else ZoomAt(_zoom, new Point(panelView.ClientSize.Width / 2, panelView.ClientSize.Height / 2));
+        if (fit)
+        {
+            ApplyFit();
+        }
+        else
+        {
+            LayoutPicture();
+
+            int pw = pictureBox1.Width;
+            int ph = pictureBox1.Height;
+            int vw = panelView.ClientSize.Width;
+            int vh = panelView.ClientSize.Height;
+            if (pw > vw || ph > vh)
+            {
+                double u = 1.0 - centerV;
+                double v = centerU;
+                int scrollX = (int)Math.Round(u * pw - vw / 2.0);
+                int scrollY = (int)Math.Round(v * ph - vh / 2.0);
+                scrollX = Math.Max(0, Math.Min(Math.Max(0, pw - vw), scrollX));
+                scrollY = Math.Max(0, Math.Min(Math.Max(0, ph - vh), scrollY));
+                _syncingScroll = true;
+                try
+                {
+                    panelView.AutoScrollPosition = new Point(scrollX, scrollY);
+                }
+                finally
+                {
+                    _syncingScroll = false;
+                }
+            }
+        }
 
         lblZoomStatus.Text = $"{_zoom * 100:0}%  ↻{_rotation}°";
     }

@@ -18,7 +18,11 @@ public class ImageScanService
         if (string.IsNullOrWhiteSpace(folder) || !Directory.Exists(folder))
             throw new DirectoryNotFoundException("文件夹不存在：" + folder);
 
-        string fullFolder = Path.GetFullPath(folder).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        string full = Path.GetFullPath(folder);
+        string root = Path.GetPathRoot(full);
+        string fullFolder = string.Equals(full, root, StringComparison.OrdinalIgnoreCase)
+            ? full
+            : full.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
 
         var existing = new Dictionary<string, ImageItem>(StringComparer.OrdinalIgnoreCase);
         foreach (var row in _imageRepo.GetByFolderPrefix(fullFolder))

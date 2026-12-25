@@ -352,8 +352,10 @@ public partial class MainForm : Form
 
                 if (thumb != null)
                 {
+                    Bitmap cell = ImageLoader.FitToCanvas(thumb, _thumbSize);
+                    thumb.Dispose();
                     int idx = imageList1.Images.Count;
-                    imageList1.Images.Add(thumb);
+                    imageList1.Images.Add(cell);
                     if (i < listView1.Items.Count) listView1.Items[i].ImageIndex = idx;
                 }
 
@@ -540,11 +542,14 @@ public partial class MainForm : Form
             Bitmap rotated = angle == 0 ? thumb : _transformService.Rotate(thumb, angle);
             if (!ReferenceEquals(rotated, thumb)) thumb.Dispose();
 
+            Bitmap cell = ImageLoader.FitToCanvas(rotated, _thumbSize);
+            rotated.Dispose();
+
             int index = _items.IndexOf(item);
-            if (index < 0) { rotated.Dispose(); return; }
+            if (index < 0) { cell.Dispose(); return; }
 
             int newImageIndex = imageList1.Images.Count;
-            imageList1.Images.Add(rotated);
+            imageList1.Images.Add(cell);
             listView1.Items[index].ImageIndex = newImageIndex;
 
             tsLblStatus.Text = $"缩略图预览旋转 {angle}°（不修改原文件）：{item.FileName}";
