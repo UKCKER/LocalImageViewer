@@ -66,12 +66,46 @@ ORDER BY i.ImageId;";
     public List<ImageItem> Query(string folder, string keyword, string extension,
         long minSize, long maxSize, DateTime? modifiedFrom, DateTime? modifiedTo, int limit = 500)
     {
-        var sql = new StringBuilder();
-        sql.Append("SELECT TOP (@limit) ").Append(SelectColumns).Append(" FROM dbo.ImageIndex i WHERE i.IsAvailable = 1");
+        return QueryPage(folder, keyword, extension, minSize, maxSize, modifiedFrom, modifiedTo, 0, limit);
+    }
+
+    public List<ImageItem> QueryPage(string folder, string keyword, string extension,
+        long minSize, long maxSize, DateTime? modifiedFrom, DateTime? modifiedTo, int offset, int limit)
+    {
+        if (offset < 0) offset = 0;
+        var list = new List<ImageItem>();
+        if (limit <= 0) return list;
 
         using var conn = SqlConnectionFactory.Open();
         using var cmd = conn.CreateCommand();
+        var sql = new StringBuilder();
+        sql.Append("SELECT ").Append(SelectColumns).Append(" FROM dbo.ImageIndex i WHERE i.IsAvailable = 1");
+        AppendFilters(sql, cmd, folder, keyword, extension, minSize, maxSize, modifiedFrom, modifiedTo);
+        sql.Append(" ORDER BY i.FileName, i.ImageId OFFSET @offset ROWS FETCH NEXT @limit ROWS ONLY;");
+        cmd.CommandText = sql.ToString();
+        cmd.Parameters.AddWithValue("@offset", offset);
+        cmd.Parameters.AddWithValue("@limit", limit);
 
+        using var reader = cmd.ExecuteReader();
+        while (reader.Read()) list.Add(Map(reader));
+        return list;
+    }
+
+    public int CountQuery(string folder, string keyword, string extension,
+        long minSize, long maxSize, DateTime? modifiedFrom, DateTime? modifiedTo)
+    {
+        using var conn = SqlConnectionFactory.Open();
+        using var cmd = conn.CreateCommand();
+        var sql = new StringBuilder();
+        sql.Append("SELECT COUNT(*) FROM dbo.ImageIndex i WHERE i.IsAvailable = 1");
+        AppendFilters(sql, cmd, folder, keyword, extension, minSize, maxSize, modifiedFrom, modifiedTo);
+        cmd.CommandText = sql.ToString();
+        return Convert.ToInt32(cmd.ExecuteScalar());
+    }
+
+    private static void AppendFilters(StringBuilder sql, SqlCommand cmd, string folder, string keyword,
+        string extension, long minSize, long maxSize, DateTime? modifiedFrom, DateTime? modifiedTo)
+    {
         if (!string.IsNullOrWhiteSpace(folder))
         {
             sql.Append(@" AND i.FilePath LIKE @prefix ESCAPE '\'");
@@ -107,14 +141,6 @@ ORDER BY i.ImageId;";
             sql.Append(" AND i.LastModified < @to");
             cmd.Parameters.Add(new SqlParameter("@to", SqlDbType.DateTime2) { Value = modifiedTo.Value.Date.AddDays(1) });
         }
-        sql.Append(" ORDER BY i.FileName, i.ImageId;");
-        cmd.CommandText = sql.ToString();
-        cmd.Parameters.AddWithValue("@limit", limit);
-
-        var list = new List<ImageItem>();
-        using var reader = cmd.ExecuteReader();
-        while (reader.Read()) list.Add(Map(reader));
-        return list;
     }
 
     public ImageItem GetById(int imageId)
@@ -146,6 +172,42 @@ ORDER BY f.AddedAt DESC, i.ImageId DESC;";
         return list;
     }
 
+    public List<ImageItem> GetFavoritesPage(int offset, int limit)
+    {
+        if (offset < 0) offset = 0;
+        var list = new List<ImageItem>();
+        if (limit <= 0) return list;
+
+        using var conn = SqlConnectionFactory.Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = $@"SELECT {SelectColumns} FROM dbo.ImageIndex i
+INNER JOIN dbo.Favorites f ON f.ImageId = i.ImageId
+WHERE i.IsAvailable = 1
+ORDER BY f.AddedAt DESC, i.ImageId DESC
+OFFSET @offset ROWS FETCH NEXT @limit ROWS ONLY;";
+        cmd.Parameters.AddWithValue("@offset", offset);
+        cmd.Parameters.AddWithValue("@limit", limit);
+
+        using var reader = cmd.ExecuteReader();
+        while (reader.Read())
+        {
+            var item = Map(reader);
+            item.IsFavorite = true;
+            list.Add(item);
+        }
+        return list;
+    }
+
+    public int CountFavorites()
+    {
+        using var conn = SqlConnectionFactory.Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = @"SELECT COUNT(*) FROM dbo.ImageIndex i
+INNER JOIN dbo.Favorites f ON f.ImageId = i.ImageId
+WHERE i.IsAvailable = 1;";
+        return Convert.ToInt32(cmd.ExecuteScalar());
+    }
+
     public List<ImageItem> GetByTag(int tagId)
     {
         using var conn = SqlConnectionFactory.Open();
@@ -159,6 +221,39 @@ ORDER BY i.FileName, i.ImageId;";
         using var reader = cmd.ExecuteReader();
         while (reader.Read()) list.Add(Map(reader));
         return list;
+    }
+
+    public List<ImageItem> GetByTagPage(int tagId, int offset, int limit)
+    {
+        if (offset < 0) offset = 0;
+        var list = new List<ImageItem>();
+        if (limit <= 0) return list;
+
+        using var conn = SqlConnectionFactory.Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = $@"SELECT {SelectColumns} FROM dbo.ImageIndex i
+INNER JOIN dbo.ImageTags it ON it.ImageId = i.ImageId
+WHERE it.TagId = @tagId AND i.IsAvailable = 1
+ORDER BY i.FileName, i.ImageId
+OFFSET @offset ROWS FETCH NEXT @limit ROWS ONLY;";
+        cmd.Parameters.AddWithValue("@tagId", tagId);
+        cmd.Parameters.AddWithValue("@offset", offset);
+        cmd.Parameters.AddWithValue("@limit", limit);
+
+        using var reader = cmd.ExecuteReader();
+        while (reader.Read()) list.Add(Map(reader));
+        return list;
+    }
+
+    public int CountByTag(int tagId)
+    {
+        using var conn = SqlConnectionFactory.Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = @"SELECT COUNT(*) FROM dbo.ImageIndex i
+INNER JOIN dbo.ImageTags it ON it.ImageId = i.ImageId
+WHERE it.TagId = @tagId AND i.IsAvailable = 1;";
+        cmd.Parameters.AddWithValue("@tagId", tagId);
+        return Convert.ToInt32(cmd.ExecuteScalar());
     }
 
     private static void AddCommonParameters(SqlCommand cmd, ImageItem item)

@@ -37,6 +37,7 @@ partial class MainForm
         btnEditTags = new ToolStripButton();
         btnRotate = new ToolStripButton();
         btnDelete = new ToolStripButton();
+        btnLoadMore = new ToolStripButton();
         toolSep2 = new ToolStripSeparator();
         btnSettings = new ToolStripButton();
         splitContainer1 = new SplitContainer();
@@ -176,7 +177,7 @@ partial class MainForm
         toolStrip1.GripStyle = ToolStripGripStyle.Hidden;
         toolStrip1.Items.AddRange(new ToolStripItem[]
         {
-            btnOpenFolder, btnPrev, btnNext, toolSep1, btnFavorite, btnEditTags, btnRotate, btnDelete, toolSep2, btnSettings
+            btnOpenFolder, btnPrev, btnNext, toolSep1, btnFavorite, btnEditTags, btnRotate, btnDelete, btnLoadMore, toolSep2, btnSettings
         });
         toolStrip1.Location = new Point(0, 25);
         toolStrip1.Name = "toolStrip1";
@@ -235,6 +236,14 @@ partial class MainForm
         btnDelete.Name = "btnDelete";
         btnDelete.Text = "删除";
         btnDelete.Click += btnDelete_Click;
+        // 
+        // btnLoadMore
+        // 
+        btnLoadMore.DisplayStyle = ToolStripItemDisplayStyle.Text;
+        btnLoadMore.Enabled = false;
+        btnLoadMore.Name = "btnLoadMore";
+        btnLoadMore.Text = "加载更多";
+        btnLoadMore.Click += btnLoadMore_Click;
         // 
         // toolSep2
         // 
@@ -509,6 +518,7 @@ partial class MainForm
     private ToolStripButton btnEditTags;
     private ToolStripButton btnRotate;
     private ToolStripButton btnDelete;
+    private ToolStripButton btnLoadMore;
     private ToolStripSeparator toolSep2;
     private ToolStripButton btnSettings;
     private SplitContainer splitContainer1;

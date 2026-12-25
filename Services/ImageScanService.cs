@@ -13,16 +13,22 @@ public class ImageScanService
         _imageRepo = imageRepo;
     }
 
+    public static string NormalizeFolder(string folder)
+    {
+        if (string.IsNullOrWhiteSpace(folder)) return folder;
+        string full = Path.GetFullPath(folder);
+        string root = Path.GetPathRoot(full);
+        return string.Equals(full, root, StringComparison.OrdinalIgnoreCase)
+            ? full
+            : full.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+    }
+
     public List<ImageItem> Scan(string folder, Action<int, int> reportProgress = null)
     {
         if (string.IsNullOrWhiteSpace(folder) || !Directory.Exists(folder))
             throw new DirectoryNotFoundException("文件夹不存在：" + folder);
 
-        string full = Path.GetFullPath(folder);
-        string root = Path.GetPathRoot(full);
-        string fullFolder = string.Equals(full, root, StringComparison.OrdinalIgnoreCase)
-            ? full
-            : full.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        string fullFolder = NormalizeFolder(folder);
 
         var existing = new Dictionary<string, ImageItem>(StringComparer.OrdinalIgnoreCase);
         foreach (var row in _imageRepo.GetByFolderPrefix(fullFolder))

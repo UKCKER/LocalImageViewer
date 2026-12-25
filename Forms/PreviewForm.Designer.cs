@@ -136,7 +136,6 @@ partial class PreviewForm
         // 
         // panelView
         // 
-        panelView.AutoScroll = true;
         panelView.BackColor = Color.Black;
         panelView.Controls.Add(pictureBox1);
         panelView.Dock = DockStyle.Fill;
@@ -149,10 +148,11 @@ partial class PreviewForm
         // pictureBox1
         // 
         pictureBox1.BackColor = Color.Black;
+        pictureBox1.Dock = DockStyle.Fill;
         pictureBox1.Location = new Point(0, 0);
         pictureBox1.Name = "pictureBox1";
-        pictureBox1.Size = new Size(100, 100);
-        pictureBox1.SizeMode = PictureBoxSizeMode.StretchImage;
+        pictureBox1.Size = new Size(1024, 666);
+        pictureBox1.SizeMode = PictureBoxSizeMode.Normal;
         pictureBox1.TabIndex = 0;
         pictureBox1.TabStop = false;
         pictureBox1.DoubleClick += pictureBox1_DoubleClick;
@@ -160,6 +160,7 @@ partial class PreviewForm
         pictureBox1.MouseDown += pictureBox1_MouseDown;
         pictureBox1.MouseMove += pictureBox1_MouseMove;
         pictureBox1.MouseUp += pictureBox1_MouseUp;
+        pictureBox1.Paint += pictureBox1_Paint;
         // 
         // statusStrip1
         // 

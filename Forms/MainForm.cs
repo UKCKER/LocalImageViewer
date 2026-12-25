@@ -29,7 +29,18 @@ public partial class MainForm : Form
     private int _thumbSize = 120;
     private bool _suppressTreeEvents;
 
-    private const int MaxDisplayItems = 300;
+    private int _totalCount;
+    private int _viewVersion;
+    private int _thumbNextIndex;
+    private int _pumpRunningVersion;
+    private bool _loadingMore;
+    private string _queryKeyword;
+    private string _queryExtension;
+    private long _queryMinBytes;
+    private long _queryMaxBytes;
+    private DateTime? _queryFrom;
+
+    private const int PageSize = 300;
     private const string FavoritesNodeKey = "favorites-root";
 
     public MainForm()
@@ -141,6 +152,7 @@ public partial class MainForm : Form
 
     private async Task OpenFolderAsync(string folder)
     {
+        folder = ImageScanService.NormalizeFolder(folder);
         if (!Directory.Exists(folder))
         {
             MessageBox.Show("文件夹不存在：" + folder, "提示", MessageBoxButtons.OK, MessageBoxIcon.Information);
@@ -192,19 +204,38 @@ public partial class MainForm : Form
         long maxBytes = (long)numMaxSize.Value * 1024L;
         DateTime? from = dtpFrom.Checked ? dtpFrom.Value.Date : (DateTime?)null;
 
+        _queryKeyword = keyword;
+        _queryExtension = ext;
+        _queryMinBytes = minBytes;
+        _queryMaxBytes = maxBytes;
+        _queryFrom = from;
+
+        string folder = _currentFolder;
+        int version = BeginNewView();
+
         try
         {
-            string folder = _currentFolder;
-            var items = await Task.Run(() => _imageRepo.Query(folder, keyword, ext, minBytes, maxBytes, from, null, MaxDisplayItems));
-            await BindListAsync(items);
+            List<ImageItem> items = null;
+            int total = 0;
+            await Task.Run(() =>
+            {
+                items = _imageRepo.QueryPage(folder, keyword, ext, minBytes, maxBytes, from, null, 0, PageSize);
+                total = _imageRepo.CountQuery(folder, keyword, ext, minBytes, maxBytes, from, null);
+            });
+            if (version != _viewVersion) return;
+
+            await ShowFirstPageAsync(items, total, version);
+            if (version != _viewVersion) return;
+
             if (string.IsNullOrEmpty(keyword) && ext == null && minBytes == 0 && maxBytes == 0 && !from.HasValue)
-                tsLblStatus.Text = $"共 {items.Count} 张可用图片";
+                tsLblStatus.Text = $"共 {_totalCount} 张可用图片";
             else
-                tsLblStatus.Text = $"筛选结果 {items.Count} 张";
+                tsLblStatus.Text = $"筛选结果 {_totalCount} 张";
         }
         catch (Exception ex)
         {
-            MessageBox.Show("筛选查询失败：" + ex.Message, "错误", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            if (version == _viewVersion)
+                MessageBox.Show("筛选查询失败：" + ex.Message, "错误", MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
     }
 
@@ -214,15 +245,28 @@ public partial class MainForm : Form
         _currentFolder = null;
         _currentTagId = 0;
         tsLblFolder.Text = "收藏夹";
+        int version = BeginNewView();
+
         try
         {
-            var items = await Task.Run(() => _imageRepo.GetFavorites());
-            await BindListAsync(items);
-            tsLblStatus.Text = $"收藏夹共 {_items.Count} 张";
+            List<ImageItem> items = null;
+            int total = 0;
+            await Task.Run(() =>
+            {
+                items = _imageRepo.GetFavoritesPage(0, PageSize);
+                total = _imageRepo.CountFavorites();
+            });
+            if (version != _viewVersion) return;
+
+            await ShowFirstPageAsync(items, total, version);
+            if (version != _viewVersion) return;
+
+            tsLblStatus.Text = $"收藏夹共 {_totalCount} 张";
         }
         catch (Exception ex)
         {
-            MessageBox.Show("加载收藏夹失败：" + ex.Message, "错误", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            if (version == _viewVersion)
+                MessageBox.Show("加载收藏夹失败：" + ex.Message, "错误", MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
     }
 
@@ -259,16 +303,29 @@ public partial class MainForm : Form
         _currentTagId = tag.TagId;
         _rotations.Clear();
         tsLblFolder.Text = "标签：" + tag.TagName;
+        int version = BeginNewView();
+        int tagId = tag.TagId;
+
         try
         {
-            int tagId = tag.TagId;
-            var items = await Task.Run(() => _imageRepo.GetByTag(tagId));
-            await BindListAsync(items);
-            tsLblStatus.Text = $"标签「{tag.TagName}」共 {_items.Count} 张";
+            List<ImageItem> items = null;
+            int total = 0;
+            await Task.Run(() =>
+            {
+                items = _imageRepo.GetByTagPage(tagId, 0, PageSize);
+                total = _imageRepo.CountByTag(tagId);
+            });
+            if (version != _viewVersion) return;
+
+            await ShowFirstPageAsync(items, total, version);
+            if (version != _viewVersion) return;
+
+            tsLblStatus.Text = $"标签「{tag.TagName}」共 {_totalCount} 张";
         }
         catch (Exception ex)
         {
-            MessageBox.Show("加载标签图片失败：" + ex.Message, "错误", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            if (version == _viewVersion)
+                MessageBox.Show("加载标签图片失败：" + ex.Message, "错误", MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
     }
 
@@ -289,30 +346,41 @@ public partial class MainForm : Form
         }
     }
 
-    private async Task BindListAsync(List<ImageItem> items)
+    private int BeginNewView()
     {
         _thumbCts?.Cancel();
         _thumbCts?.Dispose();
         _thumbCts = new CancellationTokenSource();
-        CancellationToken ct = _thumbCts.Token;
+        _thumbNextIndex = 0;
+        _loadingMore = false;
+        return ++_viewVersion;
+    }
 
+    private async Task ShowFirstPageAsync(List<ImageItem> items, int totalCount, int version)
+    {
         items ??= new List<ImageItem>();
-        if (items.Count > MaxDisplayItems)
-            items = items.Take(MaxDisplayItems).ToList();
-        _items = items;
 
-        HashSet<int> favIds;
-        try
+        if (_mode == ViewMode.Favorites)
         {
-            favIds = _mode == ViewMode.Favorites
-                ? new HashSet<int>(items.Select(i => i.ImageId))
-                : await Task.Run(() => _favoriteRepo.GetFavoriteIds(), ct);
+            foreach (var it in items) it.IsFavorite = true;
         }
-        catch (OperationCanceledException)
+        else
         {
-            return;
+            HashSet<int> favIds;
+            try
+            {
+                favIds = await Task.Run(() => _favoriteRepo.GetFavoriteIds(), _thumbCts.Token);
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+            if (version != _viewVersion) return;
+            foreach (var it in items) it.IsFavorite = favIds.Contains(it.ImageId);
         }
-        foreach (var it in items) it.IsFavorite = favIds.Contains(it.ImageId);
+
+        _items = items;
+        _totalCount = Math.Max(totalCount, items.Count);
 
         listView1.BeginUpdate();
         try
@@ -330,8 +398,8 @@ public partial class MainForm : Form
             listView1.EndUpdate();
         }
 
-        tsLblCount.Text = $"共 {items.Count} 张";
         UpdateFavoriteUi();
+        UpdatePagingUi();
 
         if (items.Count == 0)
         {
@@ -339,16 +407,62 @@ public partial class MainForm : Form
             return;
         }
 
-        int done = 0;
-        tsLblStatus.Text = $"正在加载缩略图 0/{items.Count}...";
+        await RunThumbnailPumpAsync(version, _thumbCts.Token);
+    }
+
+    private void AppendListItems(List<ImageItem> more)
+    {
+        listView1.BeginUpdate();
         try
         {
-            for (int i = 0; i < items.Count; i++)
-            {
-                ct.ThrowIfCancellationRequested();
+            foreach (var it in more)
+                listView1.Items.Add(new ListViewItem(it.FileName) { ImageIndex = 0, Tag = it });
+        }
+        finally
+        {
+            listView1.EndUpdate();
+        }
+    }
 
-                Bitmap thumb = await _thumbService.GetThumbnailAsync(items[i], _thumbSize, ct);
-                ct.ThrowIfCancellationRequested();
+    private void UpdatePagingUi()
+    {
+        bool hasMore = _totalCount > _items.Count;
+        btnLoadMore.Enabled = hasMore && !_loadingMore;
+        tsLblCount.Text = hasMore ? $"已加载 {_items.Count}/{_totalCount} 张" : $"共 {_totalCount} 张";
+    }
+
+    private async Task RunThumbnailPumpAsync(int version, CancellationToken ct)
+    {
+        if (_pumpRunningVersion == version) return;
+        _pumpRunningVersion = version;
+        try
+        {
+            int finished = 0;
+            while (version == _viewVersion && !ct.IsCancellationRequested)
+            {
+                int i = _thumbNextIndex;
+                if (i >= _items.Count) break;
+                _thumbNextIndex = i + 1;
+                ImageItem item = _items[i];
+
+                Bitmap thumb = null;
+                try
+                {
+                    thumb = await _thumbService.GetThumbnailAsync(item, _thumbSize, ct);
+                }
+                catch (OperationCanceledException)
+                {
+                    break;
+                }
+                catch
+                {
+                }
+
+                if (version != _viewVersion || ct.IsCancellationRequested)
+                {
+                    thumb?.Dispose();
+                    break;
+                }
 
                 if (thumb != null)
                 {
@@ -359,15 +473,93 @@ public partial class MainForm : Form
                     if (i < listView1.Items.Count) listView1.Items[i].ImageIndex = idx;
                 }
 
-                done++;
-                if (done % 5 == 0 || done == items.Count)
-                    tsLblStatus.Text = $"正在加载缩略图 {done}/{items.Count}...";
+                finished++;
+                if (finished % 5 == 0 || _thumbNextIndex >= _items.Count)
+                    tsLblStatus.Text = $"正在加载缩略图 {_thumbNextIndex}/{_items.Count}...";
             }
-            tsLblStatus.Text = $"已加载缩略图 {done}/{items.Count}";
-        }
-        catch (OperationCanceledException)
-        {
 
+            if (version == _viewVersion && ct.IsCancellationRequested == false)
+                tsLblStatus.Text = $"已加载缩略图 {_thumbNextIndex}/{_items.Count}";
+        }
+        finally
+        {
+            if (_pumpRunningVersion == version) _pumpRunningVersion = 0;
+        }
+    }
+
+    private async Task<bool> LoadMoreAsync()
+    {
+        if (_loadingMore || _items.Count >= _totalCount) return false;
+
+        int version = _viewVersion;
+        int offset = _items.Count;
+        ViewMode mode = _mode;
+        string folder = _currentFolder;
+        int tagId = _currentTagId;
+
+        _loadingMore = true;
+        UpdatePagingUi();
+
+        try
+        {
+            List<ImageItem> more = null;
+            await Task.Run(() =>
+            {
+                switch (mode)
+                {
+                    case ViewMode.Folder:
+                        more = _imageRepo.QueryPage(folder, _queryKeyword, _queryExtension,
+                            _queryMinBytes, _queryMaxBytes, _queryFrom, null, offset, PageSize);
+                        break;
+                    case ViewMode.Favorites:
+                        more = _imageRepo.GetFavoritesPage(offset, PageSize);
+                        break;
+                    case ViewMode.Tag:
+                        more = _imageRepo.GetByTagPage(tagId, offset, PageSize);
+                        break;
+                }
+            });
+            if (version != _viewVersion) return false;
+            more ??= new List<ImageItem>();
+
+            if (more.Count == 0)
+            {
+                _totalCount = _items.Count;
+                return false;
+            }
+
+            if (mode == ViewMode.Favorites)
+            {
+                foreach (var it in more) it.IsFavorite = true;
+            }
+            else
+            {
+                HashSet<int> favIds = await Task.Run(() => _favoriteRepo.GetFavoriteIds());
+                if (version != _viewVersion) return false;
+                foreach (var it in more) it.IsFavorite = favIds.Contains(it.ImageId);
+            }
+
+            _items.AddRange(more);
+            AppendListItems(more);
+            UpdateFavoriteUi();
+            UpdatePagingUi();
+
+            _ = RunThumbnailPumpAsync(version, _thumbCts.Token);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            if (version == _viewVersion)
+                tsLblStatus.Text = "加载更多失败：" + ex.Message;
+            return false;
+        }
+        finally
+        {
+            if (version == _viewVersion)
+            {
+                _loadingMore = false;
+                UpdatePagingUi();
+            }
         }
     }
 
@@ -412,7 +604,7 @@ public partial class MainForm : Form
     {
         if (index < 0 || index >= _items.Count) return;
 
-        using var frm = new PreviewForm(_items, index);
+        using var frm = new PreviewForm(_items, index, _totalCount, () => LoadMoreAsync());
         frm.ShowDialog(this);
 
         RefreshNavTree();
@@ -585,7 +777,8 @@ public partial class MainForm : Form
             int index = _items.IndexOf(item);
             _items.Remove(item);
             if (index >= 0 && index < listView1.Items.Count) listView1.Items.RemoveAt(index);
-            tsLblCount.Text = $"共 {_items.Count} 张";
+            _totalCount = Math.Max(_items.Count, _totalCount - 1);
+            UpdatePagingUi();
             tsLblStatus.Text = "已移到回收站：" + item.FileName;
         }
         catch (Exception ex)
@@ -668,6 +861,7 @@ public partial class MainForm : Form
     private void btnEditTags_Click(object sender, EventArgs e) => EditTagsForSelected();
     private void btnRotate_Click(object sender, EventArgs e) => RotateSelectedThumbnail();
     private void btnDelete_Click(object sender, EventArgs e) => DeleteSelected();
+    private async void btnLoadMore_Click(object sender, EventArgs e) => await LoadMoreAsync();
 
     private async void btnSettings_Click(object sender, EventArgs e)
     {
