@@ -99,7 +99,7 @@ partial class MainForm
         // tsmiExportList
         // 
         tsmiExportList.Name = "tsmiExportList";
-        tsmiExportList.Text = "导出当前列表为 CSV...";
+        tsmiExportList.Text = "导出全部结果为 CSV...";
         tsmiExportList.Click += tsmiExportList_Click;
         // 
         // tsmiSepFile
