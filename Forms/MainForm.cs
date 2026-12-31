@@ -27,6 +27,7 @@ public partial class MainForm : Form
     private List<ImageItem> _items = new();
     private CancellationTokenSource _thumbCts;
     private CancellationTokenSource _scanCts;
+    private int _scanVersion;
     private readonly SemaphoreSlim _loadMoreLock = new(1, 1);
     private int _thumbSize = 120;
     private bool _suppressTreeEvents;
@@ -154,6 +155,26 @@ public partial class MainForm : Form
         }
     }
 
+    private void CancelPendingScan()
+    {
+        _scanVersion++;
+        CancellationTokenSource cts = _scanCts;
+        _scanCts = null;
+        if (cts == null) return;
+        try
+        {
+            cts.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+    }
+
+    private bool IsScanCurrent(int scanVersion, CancellationToken ct)
+    {
+        return scanVersion == _scanVersion && !ct.IsCancellationRequested;
+    }
+
     private async Task OpenFolderAsync(string folder)
     {
         folder = ImageScanService.NormalizeFolder(folder);
@@ -163,7 +184,8 @@ public partial class MainForm : Form
             return;
         }
 
-        _scanCts?.Cancel();
+        CancelPendingScan();
+        int scanVersion = _scanVersion;
         var scanCts = new CancellationTokenSource();
         _scanCts = scanCts;
         CancellationToken ct = scanCts.Token;
@@ -179,14 +201,14 @@ public partial class MainForm : Form
                 {
                     BeginInvoke(new Action(() =>
                     {
-                        if (!ReferenceEquals(scanCts, _scanCts) || ct.IsCancellationRequested) return;
+                        if (!IsScanCurrent(scanVersion, ct)) return;
                         tsLblStatus.Text = $"正在扫描 {done}/{total}...";
                     }));
                 }
                 catch (InvalidOperationException) { }
             }, ct), ct);
 
-            if (!ReferenceEquals(scanCts, _scanCts) || ct.IsCancellationRequested) return;
+            if (!IsScanCurrent(scanVersion, ct)) return;
 
             _mode = ViewMode.Folder;
             _currentFolder = folder;
@@ -200,7 +222,7 @@ public partial class MainForm : Form
             tsLblStatus.Text = $"扫描完成，共 {scanned.Count} 张可用图片";
             await ApplyFilterAsync();
 
-            if (!ReferenceEquals(scanCts, _scanCts) || ct.IsCancellationRequested) return;
+            if (!IsScanCurrent(scanVersion, ct) || _mode != ViewMode.Folder) return;
 
             if (_items.Count > 0 && _settingsRepo.Get("OpenFolderMode", "0") == "1")
                 OpenPreview(0);
@@ -210,7 +232,7 @@ public partial class MainForm : Form
         }
         catch (Exception ex)
         {
-            if (!ReferenceEquals(scanCts, _scanCts)) return;
+            if (!IsScanCurrent(scanVersion, ct)) return;
             if (IsDisposed) return;
             MessageBox.Show("扫描文件夹失败：" + ex.Message, "错误", MessageBoxButtons.OK, MessageBoxIcon.Error);
             tsLblStatus.Text = "扫描失败";
@@ -264,6 +286,7 @@ public partial class MainForm : Form
 
     private async Task LoadFavoritesAsync()
     {
+        CancelPendingScan();
         _mode = ViewMode.Favorites;
         _currentFolder = null;
         _currentTagId = 0;
@@ -321,6 +344,7 @@ public partial class MainForm : Form
 
     private async Task LoadTagAsync(Tag tag)
     {
+        CancelPendingScan();
         _mode = ViewMode.Tag;
         _currentFolder = null;
         _currentTagId = tag.TagId;
@@ -1072,7 +1096,7 @@ public partial class MainForm : Form
 
     protected override void OnFormClosed(FormClosedEventArgs e)
     {
-        _scanCts?.Cancel();
+        CancelPendingScan();
         _thumbCts?.Cancel();
         _thumbCts?.Dispose();
         base.OnFormClosed(e);
