@@ -67,6 +67,79 @@ ORDER BY t.TagName;";
         return list;
     }
 
+    public int AddTagsToImages(IEnumerable<int> imageIds, IEnumerable<int> tagIds)
+    {
+        var images = imageIds?.Distinct().ToList() ?? new List<int>();
+        var tags = tagIds?.Distinct().ToList() ?? new List<int>();
+        if (images.Count == 0 || tags.Count == 0) return 0;
+
+        using var conn = SqlConnectionFactory.Open();
+        using var tx = conn.BeginTransaction();
+        try
+        {
+            int changed = 0;
+            using var cmd = conn.CreateCommand();
+            cmd.Transaction = tx;
+            cmd.CommandText = @"
+INSERT INTO dbo.ImageTags (ImageId, TagId)
+SELECT @imageId, @tagId
+WHERE NOT EXISTS (SELECT 1 FROM dbo.ImageTags WHERE ImageId = @imageId AND TagId = @tagId);";
+            var imageParam = cmd.Parameters.Add("@imageId", SqlDbType.Int);
+            var tagParam = cmd.Parameters.Add("@tagId", SqlDbType.Int);
+            foreach (int imageId in images)
+            {
+                imageParam.Value = imageId;
+                foreach (int tagId in tags)
+                {
+                    tagParam.Value = tagId;
+                    changed += cmd.ExecuteNonQuery();
+                }
+            }
+            tx.Commit();
+            return changed;
+        }
+        catch
+        {
+            tx.Rollback();
+            throw;
+        }
+    }
+
+    public int RemoveTagsFromImages(IEnumerable<int> imageIds, IEnumerable<int> tagIds)
+    {
+        var images = imageIds?.Distinct().ToList() ?? new List<int>();
+        var tags = tagIds?.Distinct().ToList() ?? new List<int>();
+        if (images.Count == 0 || tags.Count == 0) return 0;
+
+        using var conn = SqlConnectionFactory.Open();
+        using var tx = conn.BeginTransaction();
+        try
+        {
+            int changed = 0;
+            using var cmd = conn.CreateCommand();
+            cmd.Transaction = tx;
+            cmd.CommandText = "DELETE FROM dbo.ImageTags WHERE ImageId = @imageId AND TagId = @tagId;";
+            var imageParam = cmd.Parameters.Add("@imageId", SqlDbType.Int);
+            var tagParam = cmd.Parameters.Add("@tagId", SqlDbType.Int);
+            foreach (int imageId in images)
+            {
+                imageParam.Value = imageId;
+                foreach (int tagId in tags)
+                {
+                    tagParam.Value = tagId;
+                    changed += cmd.ExecuteNonQuery();
+                }
+            }
+            tx.Commit();
+            return changed;
+        }
+        catch
+        {
+            tx.Rollback();
+            throw;
+        }
+    }
+
     public void SetImageTags(int imageId, IEnumerable<int> tagIds)
     {
         using var conn = SqlConnectionFactory.Open();

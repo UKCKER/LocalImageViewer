@@ -10,6 +10,17 @@ public partial class MainForm : Form
 {
     private enum ViewMode { Folder, Favorites, Tag }
 
+    private static readonly ImageSortField[] SortFields =
+    {
+        ImageSortField.FileName,
+        ImageSortField.FileSize,
+        ImageSortField.LastModified,
+        ImageSortField.Resolution,
+        ImageSortField.Width,
+        ImageSortField.Height,
+        ImageSortField.FavoriteAddedAt
+    };
+
     private readonly ImageRepository _imageRepo = new();
     private readonly TagRepository _tagRepo = new();
     private readonly FavoriteRepository _favoriteRepo = new();
@@ -17,33 +28,35 @@ public partial class MainForm : Form
     private readonly SettingsRepository _settingsRepo = new();
     private readonly RecentFolderRepository _recentRepo = new();
     private readonly ImageScanService _scanService;
+    private readonly ScanCoordinator _scanCoordinator;
+    private readonly ImageQueryService _queryService;
+    private readonly BatchOperationService _batchService;
+    private readonly CsvExportService _csvExportService;
     private readonly ThumbnailService _thumbService = new();
     private readonly ImageTransformService _transformService = new();
+    private readonly RequestTracker _viewTracker = new();
 
     private readonly Dictionary<int, int> _rotations = new();
     private ViewMode _mode = ViewMode.Folder;
     private string _currentFolder;
     private int _currentTagId;
+    private string _currentTagName;
+    private bool _scanRecursive;
+    private bool _folderRecursive;
+    private ImageQuery _query = new();
     private List<ImageItem> _items = new();
-    private CancellationTokenSource _thumbCts;
-    private CancellationTokenSource _scanCts;
-    private int _scanVersion;
     private readonly SemaphoreSlim _loadMoreLock = new(1, 1);
     private int _thumbSize = 120;
     private bool _suppressTreeEvents;
+    private bool _suppressSortEvents;
     private bool _navBusy;
     private bool _exporting;
+    private bool _batchBusy;
 
     private int _totalCount;
-    private int _viewVersion;
     private int _thumbNextIndex;
     private int _pumpRunningVersion;
     private bool _loadingMore;
-    private string _queryKeyword;
-    private string _queryExtension;
-    private long _queryMinBytes;
-    private long _queryMaxBytes;
-    private DateTime? _queryFrom;
 
     private const int PageSize = 300;
     private const string FavoritesNodeKey = "favorites-root";
@@ -52,14 +65,40 @@ public partial class MainForm : Form
     {
         InitializeComponent();
         _scanService = new ImageScanService(_imageRepo);
+        _scanCoordinator = new ScanCoordinator(_scanService);
+        _queryService = new ImageQueryService(_imageRepo);
+        _batchService = new BatchOperationService(_favoriteRepo, _tagRepo, _imageRepo, new FileOperationService());
+        _csvExportService = new CsvExportService(_queryService);
 
-        cboExtension.Items.Clear();
-        cboExtension.Items.Add("全部格式");
-        foreach (string ext in ImageLoader.SupportedExtensions) cboExtension.Items.Add(ext);
-        cboExtension.SelectedIndex = 0;
+        _suppressSortEvents = true;
+        try
+        {
+            cboExtension.Items.Clear();
+            cboExtension.Items.Add("全部格式");
+            foreach (string ext in ImageLoader.SupportedExtensions) cboExtension.Items.Add(ext);
+            cboExtension.SelectedIndex = 0;
+
+            cboOrientation.Items.Clear();
+            cboOrientation.Items.AddRange(new object[] { "全部方向", "横向（宽 > 高）", "纵向（高 > 宽）", "正方形（宽 = 高）" });
+            cboOrientation.SelectedIndex = 0;
+
+            cboSortField.Items.Clear();
+            cboSortField.Items.AddRange(new object[] { "文件名", "文件大小", "修改时间", "分辨率", "宽度", "高度", "收藏时间" });
+            cboSortField.SelectedIndex = 0;
+
+            cboSortDirection.Items.Clear();
+            cboSortDirection.Items.AddRange(new object[] { "升序", "降序" });
+            cboSortDirection.SelectedIndex = 0;
+        }
+        finally
+        {
+            _suppressSortEvents = false;
+        }
+
         dtpFrom.Checked = false;
 
         listView1.SelectedIndexChanged += (_, _) => UpdateFavoriteUi();
+        UpdateFilterUiForMode();
     }
 
     private async void MainForm_Load(object sender, EventArgs e)
@@ -81,6 +120,7 @@ public partial class MainForm : Form
         if (!int.TryParse(_settingsRepo.Get("ThumbnailSize", "120"), out size)) size = 120;
         _thumbSize = Math.Clamp(size, 64, 256);
         imageList1.ImageSize = new Size(_thumbSize, _thumbSize);
+        _scanRecursive = _settingsRepo.Get("IncludeSubfolders", "0") == "1";
     }
 
     private void RefreshNavTree()
@@ -157,22 +197,7 @@ public partial class MainForm : Form
 
     private void CancelPendingScan()
     {
-        _scanVersion++;
-        CancellationTokenSource cts = _scanCts;
-        _scanCts = null;
-        if (cts == null) return;
-        try
-        {
-            cts.Cancel();
-        }
-        catch (ObjectDisposedException)
-        {
-        }
-    }
-
-    private bool IsScanCurrent(int scanVersion, CancellationToken ct)
-    {
-        return scanVersion == _scanVersion && !ct.IsCancellationRequested;
+        _scanCoordinator.CancelPending();
     }
 
     private async Task OpenFolderAsync(string folder)
@@ -184,45 +209,61 @@ public partial class MainForm : Form
             return;
         }
 
-        CancelPendingScan();
-        int scanVersion = _scanVersion;
-        var scanCts = new CancellationTokenSource();
-        _scanCts = scanCts;
-        CancellationToken ct = scanCts.Token;
-
+        bool recursive = _scanRecursive;
+        ScanCoordinator.ScanRequest request = _scanCoordinator.Begin();
         tsLblStatus.Text = "正在扫描文件夹...";
         try
         {
-            List<ImageItem> scanned = await Task.Run(() => _scanService.Scan(folder, (done, total) =>
-            {
-                if (done % 10 != 0 && done != total) return;
-                if (IsDisposed || !IsHandleCreated) return;
-                try
+            ScanResult scanResult = await _scanCoordinator.RunAsync(
+                request,
+                folder,
+                new ScanOptions { IncludeSubfolders = recursive },
+                (done, total) =>
                 {
-                    BeginInvoke(new Action(() =>
+                    if (done % 10 != 0 && done != total) return;
+                    if (IsDisposed || !IsHandleCreated) return;
+                    try
                     {
-                        if (!IsScanCurrent(scanVersion, ct)) return;
-                        tsLblStatus.Text = $"正在扫描 {done}/{total}...";
-                    }));
-                }
-                catch (InvalidOperationException) { }
-            }, ct), ct);
+                        BeginInvoke(new Action(() =>
+                        {
+                            if (!_scanCoordinator.IsCurrent(request)) return;
+                            tsLblStatus.Text = $"正在扫描 {done}/{total}...";
+                        }));
+                    }
+                    catch (InvalidOperationException)
+                    {
+                    }
+                });
 
-            if (!IsScanCurrent(scanVersion, ct)) return;
+            if (!_scanCoordinator.IsCurrent(request)) return;
 
+            _folderRecursive = recursive;
             _mode = ViewMode.Folder;
             _currentFolder = folder;
             _currentTagId = 0;
+            _currentTagName = null;
             _rotations.Clear();
+            EnsureSortAppliesToScope(ImageScope.Folder);
+            UpdateFilterUiForMode();
 
             _recentRepo.Touch(folder);
             RefreshNavTree();
 
             tsLblFolder.Text = folder;
-            tsLblStatus.Text = $"扫描完成，共 {scanned.Count} 张可用图片";
+            tsLblStatus.Text = $"扫描完成，共 {scanResult.AvailableCount} 张可用图片";
+
             await ApplyFilterAsync();
 
-            if (!IsScanCurrent(scanVersion, ct) || _mode != ViewMode.Folder) return;
+            if (!_scanCoordinator.IsCurrent(request) || _mode != ViewMode.Folder) return;
+
+            if (scanResult.FailedDirectories.Count > 0)
+            {
+                tsLblStatus.Text = $"扫描完成，共 {scanResult.AvailableCount} 张可用图片；{scanResult.FailedDirectories.Count} 个目录无法访问（部分失败）";
+            }
+            else if (scanResult.SkippedLinkCount > 0)
+            {
+                tsLblStatus.Text += $"（忽略 {scanResult.SkippedLinkCount} 个目录链接）";
+            }
 
             if (_items.Count > 0 && _settingsRepo.Get("OpenFolderMode", "0") == "1")
                 OpenPreview(0);
@@ -232,88 +273,192 @@ public partial class MainForm : Form
         }
         catch (Exception ex)
         {
-            if (!IsScanCurrent(scanVersion, ct)) return;
+            if (!_scanCoordinator.IsCurrent(request)) return;
             if (IsDisposed) return;
             MessageBox.Show("扫描文件夹失败：" + ex.Message, "错误", MessageBoxButtons.OK, MessageBoxIcon.Error);
             tsLblStatus.Text = "扫描失败";
         }
     }
 
-    private async Task ApplyFilterAsync()
+    private int BeginNewView(out CancellationToken viewToken)
     {
-        if (_mode != ViewMode.Folder || string.IsNullOrEmpty(_currentFolder)) return;
+        _thumbNextIndex = 0;
+        _loadingMore = false;
+        return _viewTracker.Begin(out viewToken);
+    }
 
-        string keyword = txtSearch.Text.Trim();
-        string ext = cboExtension.SelectedIndex > 0 ? Convert.ToString(cboExtension.SelectedItem) : null;
-        long minBytes = (long)numMinSize.Value * 1024L;
-        long maxBytes = (long)numMaxSize.Value * 1024L;
-        DateTime? from = dtpFrom.Checked ? dtpFrom.Value.Date : (DateTime?)null;
+    private bool IsViewCurrent(int version, CancellationToken viewToken)
+    {
+        return _viewTracker.IsCurrent(version, viewToken);
+    }
 
-        _queryKeyword = keyword;
-        _queryExtension = ext;
-        _queryMinBytes = minBytes;
-        _queryMaxBytes = maxBytes;
-        _queryFrom = from;
-
-        string folder = _currentFolder;
-        int version = BeginNewView();
-
+    private async Task<bool> LoadFirstPageForCurrentQueryAsync(ImageQuery query, string errorTitle)
+    {
+        _query = query;
+        int version = BeginNewView(out CancellationToken viewToken);
         try
         {
             List<ImageItem> items = null;
             int total = 0;
             await Task.Run(() =>
             {
-                items = _imageRepo.QueryPage(folder, keyword, ext, minBytes, maxBytes, from, null, 0, PageSize);
-                total = _imageRepo.CountQuery(folder, keyword, ext, minBytes, maxBytes, from, null);
+                items = _queryService.QueryPage(query, 0, PageSize);
+                total = _queryService.Count(query);
             });
-            if (version != _viewVersion) return;
+            if (!IsViewCurrent(version, viewToken)) return false;
 
-            await ShowFirstPageAsync(items, total, version);
-            if (version != _viewVersion) return;
-
-            if (string.IsNullOrEmpty(keyword) && ext == null && minBytes == 0 && maxBytes == 0 && !from.HasValue)
-                tsLblStatus.Text = $"共 {_totalCount} 张可用图片";
-            else
-                tsLblStatus.Text = $"筛选结果 {_totalCount} 张";
+            await ShowFirstPageAsync(items, total, version, viewToken);
+            if (!IsViewCurrent(version, viewToken)) return false;
+            return true;
         }
         catch (Exception ex)
         {
-            if (version == _viewVersion)
-                MessageBox.Show("筛选查询失败：" + ex.Message, "错误", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            if (IsViewCurrent(version, viewToken))
+                MessageBox.Show(errorTitle + "：" + ex.Message, "错误", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            return false;
         }
+    }
+
+    private ImageSortField GetSortField()
+    {
+        int idx = cboSortField.SelectedIndex;
+        return idx >= 0 && idx < SortFields.Length ? SortFields[idx] : ImageSortField.FileName;
+    }
+
+    private SortDirection GetSortDirection()
+    {
+        return cboSortDirection.SelectedIndex == 1 ? SortDirection.Descending : SortDirection.Ascending;
+    }
+
+    private ImageOrientation? GetOrientation()
+    {
+        switch (cboOrientation.SelectedIndex)
+        {
+            case 1: return ImageOrientation.Landscape;
+            case 2: return ImageOrientation.Portrait;
+            case 3: return ImageOrientation.Square;
+            default: return null;
+        }
+    }
+
+    private void SetSortControls(ImageSortField field, SortDirection direction)
+    {
+        _suppressSortEvents = true;
+        try
+        {
+            int idx = Array.IndexOf(SortFields, field);
+            if (idx < 0) idx = 0;
+            cboSortField.SelectedIndex = idx;
+            cboSortDirection.SelectedIndex = direction == SortDirection.Descending ? 1 : 0;
+        }
+        finally
+        {
+            _suppressSortEvents = false;
+        }
+    }
+
+    private void EnsureSortAppliesToScope(ImageScope scope)
+    {
+        if (scope == ImageScope.Favorites)
+        {
+            if (GetSortField() != ImageSortField.FavoriteAddedAt || GetSortDirection() != SortDirection.Descending)
+                SetSortControls(ImageSortField.FavoriteAddedAt, SortDirection.Descending);
+        }
+        else if (GetSortField() == ImageSortField.FavoriteAddedAt)
+        {
+            SetSortControls(ImageSortField.FileName, SortDirection.Ascending);
+        }
+    }
+
+    private (ImageSortField field, SortDirection direction) GetEffectiveSort(ImageScope scope)
+    {
+        ImageSortField field = GetSortField();
+        SortDirection direction = GetSortDirection();
+        if (field == ImageSortField.FavoriteAddedAt && scope != ImageScope.Favorites)
+            return (ImageSortField.FileName, SortDirection.Ascending);
+        return (field, direction);
+    }
+
+    private ImageQuery BuildFolderQuery(string folder, bool recursive)
+    {
+        var (sortField, sortDirection) = GetEffectiveSort(ImageScope.Folder);
+        return new ImageQuery
+        {
+            Scope = ImageScope.Folder,
+            Folder = folder,
+            IncludeSubfolders = recursive,
+            Keyword = string.IsNullOrWhiteSpace(txtSearch.Text) ? null : txtSearch.Text.Trim(),
+            Extension = cboExtension.SelectedIndex > 0 ? cboExtension.SelectedItem as string : null,
+            MinSize = (long)numMinSize.Value * 1024L,
+            MaxSize = (long)numMaxSize.Value * 1024L,
+            ModifiedFrom = dtpFrom.Checked ? dtpFrom.Value.Date : (DateTime?)null,
+            MinWidth = (int)numMinWidth.Value,
+            MaxWidth = (int)numMaxWidth.Value,
+            MinHeight = (int)numMinHeight.Value,
+            MaxHeight = (int)numMaxHeight.Value,
+            Orientation = GetOrientation(),
+            SortField = sortField,
+            SortDirection = sortDirection
+        };
+    }
+
+    private string BuildFolderStatus()
+    {
+        string scope = _query.IncludeSubfolders ? "（含子文件夹）" : "";
+        return _query.HasActiveFilters
+            ? $"筛选结果 {_totalCount} 张{scope}"
+            : $"共 {_totalCount} 张可用图片{scope}";
+    }
+
+    private void UpdateFilterUiForMode()
+    {
+        bool folderMode = _mode == ViewMode.Folder;
+        txtSearch.Enabled = folderMode;
+        cboExtension.Enabled = folderMode;
+        dtpFrom.Enabled = folderMode;
+        numMinSize.Enabled = folderMode;
+        numMaxSize.Enabled = folderMode;
+        numMinWidth.Enabled = folderMode;
+        numMaxWidth.Enabled = folderMode;
+        numMinHeight.Enabled = folderMode;
+        numMaxHeight.Enabled = folderMode;
+        cboOrientation.Enabled = folderMode;
+        btnApplyFilter.Enabled = folderMode;
+        btnClearFilter.Enabled = folderMode;
+    }
+
+    private async Task ApplyFilterAsync()
+    {
+        if (_mode != ViewMode.Folder || string.IsNullOrEmpty(_currentFolder)) return;
+
+        ImageQuery query = BuildFolderQuery(_currentFolder, _folderRecursive);
+        if (await LoadFirstPageForCurrentQueryAsync(query, "筛选查询失败"))
+            tsLblStatus.Text = BuildFolderStatus();
     }
 
     private async Task LoadFavoritesAsync()
     {
         CancelPendingScan();
+        bool entering = _mode != ViewMode.Favorites;
         _mode = ViewMode.Favorites;
         _currentFolder = null;
         _currentTagId = 0;
+        _currentTagName = null;
+        if (entering) EnsureSortAppliesToScope(ImageScope.Favorites);
+        UpdateFilterUiForMode();
         tsLblFolder.Text = "收藏夹";
-        int version = BeginNewView();
 
-        try
+        var query = new ImageQuery
         {
-            List<ImageItem> items = null;
-            int total = 0;
-            await Task.Run(() =>
-            {
-                items = _imageRepo.GetFavoritesPage(0, PageSize);
-                total = _imageRepo.CountFavorites();
-            });
-            if (version != _viewVersion) return;
-
-            await ShowFirstPageAsync(items, total, version);
-            if (version != _viewVersion) return;
-
+            Scope = ImageScope.Favorites,
+            SortField = ImageSortField.FavoriteAddedAt,
+            SortDirection = SortDirection.Descending
+        };
+        var (favField, favDir) = GetEffectiveSort(ImageScope.Favorites);
+        query.SortField = favField;
+        query.SortDirection = favDir;
+        if (await LoadFirstPageForCurrentQueryAsync(query, "加载收藏夹失败"))
             tsLblStatus.Text = $"收藏夹共 {_totalCount} 张";
-        }
-        catch (Exception ex)
-        {
-            if (version == _viewVersion)
-                MessageBox.Show("加载收藏夹失败：" + ex.Message, "错误", MessageBoxButtons.OK, MessageBoxIcon.Error);
-        }
     }
 
     private async Task OpenFavoriteItemAsync(ImageItem target)
@@ -344,36 +489,28 @@ public partial class MainForm : Form
 
     private async Task LoadTagAsync(Tag tag)
     {
+        if (tag == null) return;
         CancelPendingScan();
+        bool entering = _mode != ViewMode.Tag;
         _mode = ViewMode.Tag;
         _currentFolder = null;
         _currentTagId = tag.TagId;
+        _currentTagName = tag.TagName;
         _rotations.Clear();
+        if (entering) EnsureSortAppliesToScope(ImageScope.Tag);
+        UpdateFilterUiForMode();
         tsLblFolder.Text = "标签：" + tag.TagName;
-        int version = BeginNewView();
-        int tagId = tag.TagId;
 
-        try
+        var (tagSortField, tagSortDirection) = GetEffectiveSort(ImageScope.Tag);
+        var query = new ImageQuery
         {
-            List<ImageItem> items = null;
-            int total = 0;
-            await Task.Run(() =>
-            {
-                items = _imageRepo.GetByTagPage(tagId, 0, PageSize);
-                total = _imageRepo.CountByTag(tagId);
-            });
-            if (version != _viewVersion) return;
-
-            await ShowFirstPageAsync(items, total, version);
-            if (version != _viewVersion) return;
-
+            Scope = ImageScope.Tag,
+            TagId = tag.TagId,
+            SortField = tagSortField,
+            SortDirection = tagSortDirection
+        };
+        if (await LoadFirstPageForCurrentQueryAsync(query, "加载标签图片失败"))
             tsLblStatus.Text = $"标签「{tag.TagName}」共 {_totalCount} 张";
-        }
-        catch (Exception ex)
-        {
-            if (version == _viewVersion)
-                MessageBox.Show("加载标签图片失败：" + ex.Message, "错误", MessageBoxButtons.OK, MessageBoxIcon.Error);
-        }
     }
 
     private async Task ReloadCurrentViewAsync()
@@ -387,23 +524,39 @@ public partial class MainForm : Form
                 await LoadFavoritesAsync();
                 break;
             case ViewMode.Tag:
-                var tag = _tagRepo.GetAll().FirstOrDefault(t => t.TagId == _currentTagId);
-                if (tag != null) await LoadTagAsync(tag);
+                if (_currentTagId > 0)
+                    await LoadTagAsync(new Tag { TagId = _currentTagId, TagName = _currentTagName ?? string.Empty });
                 break;
         }
     }
 
-    private int BeginNewView()
+    private async Task ReloadForSortChangeAsync()
     {
-        _thumbCts?.Cancel();
-        _thumbCts?.Dispose();
-        _thumbCts = new CancellationTokenSource();
-        _thumbNextIndex = 0;
-        _loadingMore = false;
-        return ++_viewVersion;
+        if (_batchBusy) return;
+        switch (_mode)
+        {
+            case ViewMode.Folder:
+                if (GetSortField() == ImageSortField.FavoriteAddedAt) SetSortControls(ImageSortField.FileName, SortDirection.Ascending);
+                if (!string.IsNullOrEmpty(_currentFolder)) await ApplyFilterAsync();
+                break;
+            case ViewMode.Favorites:
+                await LoadFavoritesAsync();
+                break;
+            case ViewMode.Tag:
+                if (GetSortField() == ImageSortField.FavoriteAddedAt) SetSortControls(ImageSortField.FileName, SortDirection.Ascending);
+                if (_currentTagId > 0)
+                    await LoadTagAsync(new Tag { TagId = _currentTagId, TagName = _currentTagName ?? string.Empty });
+                break;
+        }
     }
 
-    private async Task ShowFirstPageAsync(List<ImageItem> items, int totalCount, int version)
+    private async void cboSort_SelectedIndexChanged(object sender, EventArgs e)
+    {
+        if (_suppressSortEvents) return;
+        await ReloadForSortChangeAsync();
+    }
+
+    private async Task ShowFirstPageAsync(List<ImageItem> items, int totalCount, int version, CancellationToken viewToken)
     {
         items ??= new List<ImageItem>();
 
@@ -416,13 +569,13 @@ public partial class MainForm : Form
             HashSet<int> favIds;
             try
             {
-                favIds = await Task.Run(() => _favoriteRepo.GetFavoriteIds(), _thumbCts.Token);
+                favIds = await Task.Run(() => _favoriteRepo.GetFavoriteIds(), viewToken);
             }
             catch (OperationCanceledException)
             {
                 return;
             }
-            if (version != _viewVersion) return;
+            if (!IsViewCurrent(version, viewToken)) return;
             foreach (var it in items) it.IsFavorite = favIds.Contains(it.ImageId);
         }
 
@@ -454,7 +607,7 @@ public partial class MainForm : Form
             return;
         }
 
-        await RunThumbnailPumpAsync(version, _thumbCts.Token);
+        await RunThumbnailPumpAsync(version, viewToken);
     }
 
     private void AppendListItems(List<ImageItem> more)
@@ -485,7 +638,7 @@ public partial class MainForm : Form
         try
         {
             int finished = 0;
-            while (version == _viewVersion && !ct.IsCancellationRequested)
+            while (IsViewCurrent(version, ct))
             {
                 int i = _thumbNextIndex;
                 if (i >= _items.Count) break;
@@ -505,7 +658,7 @@ public partial class MainForm : Form
                 {
                 }
 
-                if (version != _viewVersion || ct.IsCancellationRequested)
+                if (!IsViewCurrent(version, ct))
                 {
                     thumb?.Dispose();
                     break;
@@ -525,7 +678,7 @@ public partial class MainForm : Form
                     tsLblStatus.Text = $"正在加载缩略图 {_thumbNextIndex}/{_items.Count}...";
             }
 
-            if (version == _viewVersion && ct.IsCancellationRequested == false)
+            if (IsViewCurrent(version, ct))
                 tsLblStatus.Text = $"已加载缩略图 {_thumbNextIndex}/{_items.Count}";
         }
         finally
@@ -562,11 +715,11 @@ public partial class MainForm : Form
     {
         if (_items.Count >= _totalCount) return false;
 
-        int version = _viewVersion;
+        int version = _viewTracker.Version;
+        CancellationToken viewToken = _viewTracker.Token;
         int offset = _items.Count;
-        ViewMode mode = _mode;
-        string folder = _currentFolder;
-        int tagId = _currentTagId;
+        ImageQuery query = _query;
+        bool favoritesScope = _mode == ViewMode.Favorites;
 
         _loadingMore = true;
         UpdatePagingUi();
@@ -576,21 +729,9 @@ public partial class MainForm : Form
             List<ImageItem> more = null;
             await Task.Run(() =>
             {
-                switch (mode)
-                {
-                    case ViewMode.Folder:
-                        more = _imageRepo.QueryPage(folder, _queryKeyword, _queryExtension,
-                            _queryMinBytes, _queryMaxBytes, _queryFrom, null, offset, PageSize);
-                        break;
-                    case ViewMode.Favorites:
-                        more = _imageRepo.GetFavoritesPage(offset, PageSize);
-                        break;
-                    case ViewMode.Tag:
-                        more = _imageRepo.GetByTagPage(tagId, offset, PageSize);
-                        break;
-                }
+                more = _queryService.QueryPage(query, offset, PageSize);
             });
-            if (version != _viewVersion) return false;
+            if (!IsViewCurrent(version, viewToken)) return false;
             more ??= new List<ImageItem>();
 
             if (more.Count == 0)
@@ -599,14 +740,14 @@ public partial class MainForm : Form
                 return false;
             }
 
-            if (mode == ViewMode.Favorites)
+            if (favoritesScope)
             {
                 foreach (var it in more) it.IsFavorite = true;
             }
             else
             {
                 HashSet<int> favIds = await Task.Run(() => _favoriteRepo.GetFavoriteIds());
-                if (version != _viewVersion) return false;
+                if (!IsViewCurrent(version, viewToken)) return false;
                 foreach (var it in more) it.IsFavorite = favIds.Contains(it.ImageId);
             }
 
@@ -615,18 +756,18 @@ public partial class MainForm : Form
             UpdateFavoriteUi();
             UpdatePagingUi();
 
-            _ = RunThumbnailPumpAsync(version, _thumbCts.Token);
+            _ = RunThumbnailPumpAsync(version, viewToken);
             return true;
         }
         catch (Exception ex)
         {
-            if (version == _viewVersion)
+            if (IsViewCurrent(version, viewToken))
                 tsLblStatus.Text = "加载更多失败：" + ex.Message;
             return false;
         }
         finally
         {
-            if (version == _viewVersion)
+            if (IsViewCurrent(version, viewToken))
             {
                 _loadingMore = false;
                 UpdatePagingUi();
@@ -665,10 +806,43 @@ public partial class MainForm : Form
         return listView1.SelectedItems.Count == 0 ? -1 : listView1.SelectedItems[0].Index;
     }
 
+    private List<ImageItem> GetSelectedItems()
+    {
+        var list = new List<ImageItem>();
+        foreach (ListViewItem lv in listView1.SelectedItems)
+        {
+            if (lv.Tag is ImageItem it) list.Add(it);
+        }
+        return list;
+    }
+
     private void UpdateFavoriteUi()
     {
-        ImageItem item = GetSelectedItem();
-        btnFavorite.Text = item != null && item.IsFavorite ? "★ 已收藏" : "☆ 收藏";
+        int count = listView1.SelectedItems.Count;
+        tsLblSelection.Text = $"已选 {count} 张";
+
+        if (count == 0)
+        {
+            btnFavorite.Text = "☆ 收藏";
+            return;
+        }
+        if (count == 1)
+        {
+            ImageItem item = GetSelectedItem();
+            btnFavorite.Text = item != null && item.IsFavorite ? "★ 已收藏" : "☆ 收藏";
+            return;
+        }
+
+        bool allFavorite = true;
+        foreach (ImageItem item in GetSelectedItems())
+        {
+            if (!item.IsFavorite)
+            {
+                allFavorite = false;
+                break;
+            }
+        }
+        btnFavorite.Text = allFavorite ? $"★ 取消收藏 ({count})" : $"☆ 收藏 ({count})";
     }
 
     private void OpenPreview(int index)
@@ -713,6 +887,7 @@ public partial class MainForm : Form
         _navBusy = true;
         try
         {
+            int version = _viewTracker.Version;
             int current = GetSelectedIndex();
             int next = current < 0 ? 0 : current + delta;
 
@@ -731,6 +906,7 @@ public partial class MainForm : Form
                 {
                     int before = _items.Count;
                     await LoadMoreAsync(waitIfBusy: true);
+                    if (version != _viewTracker.Version) return;
                     if (_items.Count <= before)
                     {
                         tsLblStatus.Text = "没有更多可加载的图片";
@@ -746,7 +922,10 @@ public partial class MainForm : Form
 
             if (next < 0 || next >= _items.Count || next >= listView1.Items.Count) return;
 
-            if (listView1.SelectedItems.Count > 0) listView1.SelectedItems[0].Selected = false;
+            var selected = new List<ListViewItem>();
+            foreach (ListViewItem lv in listView1.SelectedItems) selected.Add(lv);
+            foreach (ListViewItem lv in selected) lv.Selected = false;
+
             listView1.Items[next].Selected = true;
             listView1.Items[next].EnsureVisible();
             listView1.Focus();
@@ -759,40 +938,79 @@ public partial class MainForm : Form
         }
     }
 
-    private void ToggleFavoriteForSelected()
+    private async Task SetFavoriteForSelectionAsync()
     {
-        ImageItem item = GetSelectedItem();
-        if (item == null)
+        if (_batchBusy)
         {
-            tsLblStatus.Text = "请先在列表中选择一张图片";
+            tsLblStatus.Text = "正在执行批量操作，请稍候...";
+            return;
+        }
+        List<ImageItem> selected = GetSelectedItems();
+        if (selected.Count == 0)
+        {
+            tsLblStatus.Text = "请先在列表中选择图片";
             return;
         }
 
+        bool targetFavorite = selected.Any(x => !x.IsFavorite);
+        List<int> ids = selected.Select(x => x.ImageId).ToList();
+        int version = _viewTracker.Version;
+
+        _batchBusy = true;
         try
         {
-            bool favorite = !_favoriteRepo.IsFavorite(item.ImageId);
-            _favoriteRepo.SetFavorite(item.ImageId, favorite);
-            item.IsFavorite = favorite;
-            UpdateFavoriteUi();
-            tsLblStatus.Text = (favorite ? "已收藏：" : "已取消收藏：") + item.FileName;
+            BatchResult result = await Task.Run(() => _batchService.SetFavorite(ids, targetFavorite));
             RefreshNavTree();
 
-            if (_mode == ViewMode.Favorites) _ = LoadFavoritesAsync();
+            if (result.Failed > 0)
+            {
+                string err = result.Errors.Count > 0 ? result.Errors[0] : "未知错误";
+                MessageBox.Show($"收藏操作失败：成功 {result.Succeeded} 张，失败 {result.Failed} 张。\n{err}",
+                    "错误", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                tsLblStatus.Text = $"收藏操作完成：成功 {result.Succeeded} 张，失败 {result.Failed} 张";
+                return;
+            }
+
+            if (version == _viewTracker.Version)
+            {
+                foreach (ImageItem item in selected) item.IsFavorite = targetFavorite;
+                UpdateFavoriteUi();
+                tsLblStatus.Text = targetFavorite
+                    ? (selected.Count == 1 ? "已收藏：" + selected[0].FileName : $"已收藏 {result.Succeeded} 张图片")
+                    : (selected.Count == 1 ? "已取消收藏：" + selected[0].FileName : $"已取消收藏 {result.Succeeded} 张图片");
+                if (_mode == ViewMode.Favorites) _ = LoadFavoritesAsync();
+            }
+            else
+            {
+                tsLblStatus.Text = targetFavorite
+                    ? $"已收藏 {result.Succeeded} 张图片"
+                    : $"已取消收藏 {result.Succeeded} 张图片";
+            }
         }
         catch (Exception ex)
         {
             MessageBox.Show("收藏操作失败：" + ex.Message, "错误", MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
+        finally
+        {
+            _batchBusy = false;
+        }
     }
 
     private void EditTagsForSelected()
     {
-        ImageItem item = GetSelectedItem();
-        if (item == null)
+        List<ImageItem> selected = GetSelectedItems();
+        if (selected.Count == 0)
         {
             tsLblStatus.Text = "请先在列表中选择一张图片";
             return;
         }
+        if (selected.Count > 1)
+        {
+            tsLblStatus.Text = "编辑标签仅支持单张图片；多选请使用“图片”菜单中的批量添加/移除标签";
+            return;
+        }
+        ImageItem item = selected[0];
 
         try
         {
@@ -809,6 +1027,7 @@ public partial class MainForm : Form
 
             RefreshNavTree();
             tsLblStatus.Text = $"已更新标签：{item.FileName}（共 {ids.Count} 个）";
+            if (_mode == ViewMode.Tag) _ = ReloadCurrentViewAsync();
         }
         catch (Exception ex)
         {
@@ -816,14 +1035,127 @@ public partial class MainForm : Form
         }
     }
 
+    private async Task BatchEditTagsAsync(bool adding)
+    {
+        if (_batchBusy)
+        {
+            tsLblStatus.Text = "正在执行批量操作，请稍候...";
+            return;
+        }
+        List<ImageItem> selected = GetSelectedItems();
+        if (selected.Count == 0)
+        {
+            tsLblStatus.Text = "请先在列表中选择图片";
+            return;
+        }
+
+        string title = adding ? "批量添加标签" : "批量移除标签";
+        string hint = adding
+            ? $"为所选的 {selected.Count} 张图片添加标签："
+            : $"从所选的 {selected.Count} 张图片移除标签：";
+        List<int> ids = selected.Select(x => x.ImageId).ToList();
+
+        List<Tag> tags;
+        try
+        {
+            if (adding)
+            {
+                tags = await Task.Run(() => _tagRepo.GetAll());
+            }
+            else
+            {
+                tags = await Task.Run(() =>
+                {
+                    var map = new Dictionary<int, Tag>();
+                    foreach (int id in ids)
+                    {
+                        foreach (Tag t in _tagRepo.GetForImage(id)) map[t.TagId] = t;
+                    }
+                    return map.Values.OrderBy(t => t.TagName, StringComparer.OrdinalIgnoreCase).ToList();
+                });
+            }
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show("读取标签失败：" + ex.Message, "错误", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            return;
+        }
+
+        if (!adding && tags.Count == 0)
+        {
+            tsLblStatus.Text = "所选图片没有任何标签可移除";
+            return;
+        }
+
+        using var dlg = new TagEditDialog(tags, new List<int>(), title, hint, allowNewTags: adding);
+        if (dlg.ShowDialog(this) != DialogResult.OK) return;
+
+        var tagIds = new List<int>(dlg.CheckedTagIds);
+        var newNames = new List<string>(dlg.NewTagNames);
+        if (tagIds.Count == 0 && newNames.Count == 0)
+        {
+            tsLblStatus.Text = "未选择任何标签";
+            return;
+        }
+
+        if (_batchBusy)
+        {
+            tsLblStatus.Text = "正在执行批量操作，请稍候...";
+            return;
+        }
+
+        int version = _viewTracker.Version;
+        _batchBusy = true;
+        try
+        {
+            BatchResult result = await Task.Run(() =>
+            {
+                foreach (string name in newNames) tagIds.Add(_tagRepo.GetOrCreate(name));
+                return adding ? _batchService.AddTags(ids, tagIds) : _batchService.RemoveTags(ids, tagIds);
+            });
+            RefreshNavTree();
+
+            if (result.Failed > 0)
+            {
+                string err = result.Errors.Count > 0 ? result.Errors[0] : "未知错误";
+                MessageBox.Show($"{(adding ? "添加" : "移除")}标签失败：成功 {result.Succeeded} 张，失败 {result.Failed} 张。\n{err}",
+                    "错误", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                tsLblStatus.Text = $"批量标签操作完成：成功 {result.Succeeded} 张，失败 {result.Failed} 张";
+                return;
+            }
+
+            int tagCount = tagIds.Distinct().Count();
+            tsLblStatus.Text = adding
+                ? $"已为 {result.Succeeded} 张图片添加 {tagCount} 个标签"
+                : $"已从 {result.Succeeded} 张图片移除 {tagCount} 个标签";
+
+            if (version == _viewTracker.Version && _mode == ViewMode.Tag)
+                await ReloadCurrentViewAsync();
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show("批量标签操作失败：" + ex.Message, "错误", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+        finally
+        {
+            _batchBusy = false;
+        }
+    }
+
     private void RotateSelectedThumbnail()
     {
-        ImageItem item = GetSelectedItem();
-        if (item == null)
+        List<ImageItem> selected = GetSelectedItems();
+        if (selected.Count == 0)
         {
             tsLblStatus.Text = "请先在列表中选择一张图片";
             return;
         }
+        if (selected.Count > 1)
+        {
+            tsLblStatus.Text = "旋转仅支持单张图片";
+            return;
+        }
+        ImageItem item = selected[0];
 
         int angle = (_rotations.TryGetValue(item.ImageId, out int cur) ? cur : 0) + 90;
         angle %= 360;
@@ -859,39 +1191,86 @@ public partial class MainForm : Form
         }
     }
 
-    private void DeleteSelected()
+    private async Task DeleteSelectedAsync()
     {
-        ImageItem item = GetSelectedItem();
-        if (item == null)
+        if (_batchBusy)
+        {
+            tsLblStatus.Text = "正在执行批量操作，请稍候...";
+            return;
+        }
+        List<ImageItem> selected = GetSelectedItems();
+        if (selected.Count == 0)
         {
             tsLblStatus.Text = "请先在列表中选择一张图片";
             return;
         }
 
-        DialogResult r = MessageBox.Show(
-            $"确定把该文件移到回收站吗？\n\n{item.FilePath}",
-            "删除确认",
-            MessageBoxButtons.YesNo,
-            MessageBoxIcon.Warning,
-            MessageBoxDefaultButton.Button2);
+        const int previewLimit = 10;
+        string preview = string.Join("\n", selected.Take(previewLimit).Select(x => x.FilePath));
+        if (selected.Count > previewLimit) preview += $"\n... 共 {selected.Count} 个文件";
+        string text = selected.Count == 1
+            ? $"确定把该文件移到回收站吗？\n\n{preview}"
+            : $"确定把以下 {selected.Count} 个文件移到回收站吗？\n\n{preview}";
+
+        DialogResult r = MessageBox.Show(text, "删除确认", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2);
         if (r != DialogResult.Yes) return;
 
+        int version = _viewTracker.Version;
+        _batchBusy = true;
         try
         {
-            new FileOperationService().DeleteToRecycleBin(item.FilePath);
-            _imageRepo.SetAvailable(item.ImageId, false);
+            BatchResult result = await Task.Run(() => _batchService.DeleteToRecycleBin(selected));
+            RefreshNavTree();
 
-            int index = _items.IndexOf(item);
-            _items.Remove(item);
-            if (index >= 0 && index < listView1.Items.Count) listView1.Items.RemoveAt(index);
-            _totalCount = Math.Max(_items.Count, _totalCount - 1);
-            UpdatePagingUi();
-            tsLblStatus.Text = "已移到回收站：" + item.FileName;
+            if (version == _viewTracker.Version)
+            {
+                var okIds = new HashSet<int>(result.SucceededImageIds);
+                if (okIds.Count > 0)
+                {
+                    for (int i = listView1.Items.Count - 1; i >= 0; i--)
+                    {
+                        if (listView1.Items[i].Tag is ImageItem it && okIds.Contains(it.ImageId))
+                            listView1.Items.RemoveAt(i);
+                    }
+                    _items.RemoveAll(x => okIds.Contains(x.ImageId));
+                    _totalCount = Math.Max(_items.Count, _totalCount - okIds.Count);
+                    UpdatePagingUi();
+                    UpdateFavoriteUi();
+                }
+                if (_mode == ViewMode.Favorites && okIds.Count > 0) _ = LoadFavoritesAsync();
+            }
+
+            if (result.Failed > 0)
+            {
+                string firstErr = result.Errors.Count > 0 ? result.Errors[0] : "未知错误";
+                MessageBox.Show($"删除完成：成功 {result.Succeeded} 个，失败 {result.Failed} 个。\n{firstErr}",
+                    "删除结果", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                tsLblStatus.Text = $"删除完成：成功 {result.Succeeded} 个，失败 {result.Failed} 个";
+            }
+            else
+            {
+                tsLblStatus.Text = selected.Count == 1
+                    ? "已移到回收站：" + selected[0].FileName
+                    : $"已把 {result.Succeeded} 个文件移到回收站";
+            }
         }
         catch (Exception ex)
         {
             MessageBox.Show("删除失败：" + ex.Message, "错误", MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
+        finally
+        {
+            _batchBusy = false;
+        }
+    }
+
+    private void ClearSelection()
+    {
+        int before = listView1.SelectedItems.Count;
+        if (before == 0) return;
+        listView1.SelectedItems.Clear();
+        UpdateFavoriteUi();
+        tsLblStatus.Text = "已取消选择";
     }
 
     private async void tsmiOpenFolder_Click(object sender, EventArgs e) => await ShowOpenFolderDialogAsync();
@@ -948,43 +1327,14 @@ public partial class MainForm : Form
 
     private async Task<int> ExportAllAsync(string csvPath)
     {
-        ViewMode mode = _mode;
-        string folder = _currentFolder;
-        string keyword = _queryKeyword;
-        string ext = _queryExtension;
-        long minBytes = _queryMinBytes;
-        long maxBytes = _queryMaxBytes;
-        DateTime? from = _queryFrom;
-        int tagId = _currentTagId;
+        ImageQuery snapshot = _query.Clone();
+        int expected = _totalCount;
 
         _exporting = true;
-        tsLblStatus.Text = $"正在导出全部结果（约 {_totalCount} 条）...";
+        tsLblStatus.Text = $"正在导出全部结果（约 {expected} 条）...";
         try
         {
-            int count = await Task.Run(() =>
-            {
-                const int batch = 500;
-                var list = new List<ImageItem>();
-                int offset = 0;
-                while (true)
-                {
-                    List<ImageItem> page = mode switch
-                    {
-                        ViewMode.Folder => _imageRepo.QueryPage(folder, keyword, ext, minBytes, maxBytes, from, null, offset, batch),
-                        ViewMode.Favorites => _imageRepo.GetFavoritesPage(offset, batch),
-                        ViewMode.Tag => _imageRepo.GetByTagPage(tagId, offset, batch),
-                        _ => new List<ImageItem>()
-                    };
-                    if (page.Count == 0) break;
-                    list.AddRange(page);
-                    offset += page.Count;
-                    if (page.Count < batch) break;
-                }
-
-                new FileOperationService().ExportList(list, csvPath);
-                return list.Count;
-            });
-
+            int count = await Task.Run(() => _csvExportService.ExportQuery(snapshot, csvPath));
             tsLblStatus.Text = $"已导出 {count} 条到 {csvPath}";
             return count;
         }
@@ -994,12 +1344,62 @@ public partial class MainForm : Form
         }
     }
 
+    private async Task<int> ExportSelectedAsync(string csvPath)
+    {
+        List<ImageItem> selected = GetSelectedItems();
+        if (selected.Count == 0) return 0;
+        return await Task.Run(() => _csvExportService.ExportItems(selected, csvPath));
+    }
+
+    private async void tsmiExportSelected_Click(object sender, EventArgs e)
+    {
+        if (_exporting)
+        {
+            tsLblStatus.Text = "正在导出，请稍候...";
+            return;
+        }
+        List<ImageItem> selected = GetSelectedItems();
+        if (selected.Count == 0)
+        {
+            MessageBox.Show("请先在列表中选择要导出的图片。", "提示", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
+        }
+
+        using var dlg = new SaveFileDialog
+        {
+            Title = "导出所选图片",
+            Filter = "CSV 文件 (*.csv)|*.csv",
+            FileName = "所选图片.csv"
+        };
+        if (dlg.ShowDialog(this) != DialogResult.OK) return;
+
+        _exporting = true;
+        try
+        {
+            int count = await ExportSelectedAsync(dlg.FileName);
+            tsLblStatus.Text = $"已导出所选 {count} 条到 {dlg.FileName}";
+            MessageBox.Show($"导出完成：{dlg.FileName}\n\n范围：当前选中的图片\n条数：{count}", "导出所选", MessageBoxButtons.OK, MessageBoxIcon.Information);
+        }
+        catch (Exception ex)
+        {
+            tsLblStatus.Text = "导出失败";
+            MessageBox.Show("导出失败：" + ex.Message, "错误", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+        finally
+        {
+            _exporting = false;
+        }
+    }
+
     private void tsmiExit_Click(object sender, EventArgs e) => Close();
 
-    private void tsmiFavorite_Click(object sender, EventArgs e) => ToggleFavoriteForSelected();
+    private async void tsmiFavorite_Click(object sender, EventArgs e) => await SetFavoriteForSelectionAsync();
     private void tsmiEditTags_Click(object sender, EventArgs e) => EditTagsForSelected();
+    private async void tsmiBatchAddTag_Click(object sender, EventArgs e) => await BatchEditTagsAsync(true);
+    private async void tsmiBatchRemoveTag_Click(object sender, EventArgs e) => await BatchEditTagsAsync(false);
     private void tsmiRotate_Click(object sender, EventArgs e) => RotateSelectedThumbnail();
-    private void tsmiDelete_Click(object sender, EventArgs e) => DeleteSelected();
+    private async void tsmiDelete_Click(object sender, EventArgs e) => await DeleteSelectedAsync();
+    private void tsmiClearSelection_Click(object sender, EventArgs e) => ClearSelection();
 
     private async void tsmiRefresh_Click(object sender, EventArgs e) => await ReloadCurrentViewAsync();
 
@@ -1010,11 +1410,11 @@ public partial class MainForm : Form
             "《Windows开发基础》期末大作业\n" +
             "技术栈：C# / WinForms / .NET 8 / SQL Server（ADO.NET）\n\n" +
             "主要功能：\n" +
-            "  · 文件夹扫描与图片索引（增量同步、IsAvailable 标记）\n" +
+            "  · 文件夹扫描与图片索引（增量同步、递归子文件夹、IsAvailable 标记）\n" +
             "  · 异步缩略图加载与磁盘缓存\n" +
             "  · 大图预览：鼠标锚点缩放、适应窗口、实际尺寸、非破坏性旋转、全屏\n" +
-            "  · 收藏、标签、浏览历史、最近文件夹\n" +
-            "  · 文件名/格式/大小/修改时间筛选、CSV 导出",
+            "  · 收藏、标签、浏览历史、最近文件夹（支持多选批量操作）\n" +
+            "  · 文件名/格式/大小/时间/宽高/方向筛选，多字段升降序排序，CSV 导出",
             "关于",
             MessageBoxButtons.OK,
             MessageBoxIcon.Information);
@@ -1023,10 +1423,10 @@ public partial class MainForm : Form
     private void btnOpenFolder_Click(object sender, EventArgs e) => _ = ShowOpenFolderDialogAsync();
     private void btnPrev_Click(object sender, EventArgs e) => _ = MoveSelectionAsync(-1);
     private void btnNext_Click(object sender, EventArgs e) => _ = MoveSelectionAsync(1);
-    private void btnFavorite_Click(object sender, EventArgs e) => ToggleFavoriteForSelected();
+    private async void btnFavorite_Click(object sender, EventArgs e) => await SetFavoriteForSelectionAsync();
     private void btnEditTags_Click(object sender, EventArgs e) => EditTagsForSelected();
     private void btnRotate_Click(object sender, EventArgs e) => RotateSelectedThumbnail();
-    private void btnDelete_Click(object sender, EventArgs e) => DeleteSelected();
+    private async void btnDelete_Click(object sender, EventArgs e) => await DeleteSelectedAsync();
     private async void btnLoadMore_Click(object sender, EventArgs e) => await LoadMoreAsync();
 
     private async void btnSettings_Click(object sender, EventArgs e)
@@ -1035,13 +1435,12 @@ public partial class MainForm : Form
         if (dlg.ShowDialog(this) != DialogResult.OK) return;
 
         int oldSize = _thumbSize;
+        bool oldRecursive = _scanRecursive;
         LoadSettings();
         tsLblStatus.Text = "设置已保存";
-        if (oldSize != _thumbSize)
-        {
-            _rotations.Clear();
+        if (oldSize != _thumbSize) _rotations.Clear();
+        if (oldSize != _thumbSize || oldRecursive != _scanRecursive)
             await ReloadCurrentViewAsync();
-        }
     }
 
     private async void btnApplyFilter_Click(object sender, EventArgs e)
@@ -1061,6 +1460,11 @@ public partial class MainForm : Form
         numMinSize.Value = 0;
         numMaxSize.Value = 0;
         dtpFrom.Checked = false;
+        numMinWidth.Value = 0;
+        numMaxWidth.Value = 0;
+        numMinHeight.Value = 0;
+        numMaxHeight.Value = 0;
+        cboOrientation.SelectedIndex = 0;
         if (_mode == ViewMode.Folder) await ApplyFilterAsync();
     }
 
@@ -1075,7 +1479,7 @@ public partial class MainForm : Form
 
     private void listView1_ItemActivate(object sender, EventArgs e)
     {
-        int idx = GetSelectedIndex();
+        int idx = listView1.FocusedItem != null ? listView1.FocusedItem.Index : GetSelectedIndex();
         if (idx >= 0) OpenPreview(idx);
     }
 
@@ -1083,22 +1487,21 @@ public partial class MainForm : Form
     {
         if (e.KeyCode == Keys.Enter)
         {
-            int idx = GetSelectedIndex();
+            int idx = listView1.FocusedItem != null ? listView1.FocusedItem.Index : GetSelectedIndex();
             if (idx >= 0) OpenPreview(idx);
             e.Handled = true;
         }
         else if (e.KeyCode == Keys.Delete)
         {
-            DeleteSelected();
+            _ = DeleteSelectedAsync();
             e.Handled = true;
         }
     }
 
     protected override void OnFormClosed(FormClosedEventArgs e)
     {
-        CancelPendingScan();
-        _thumbCts?.Cancel();
-        _thumbCts?.Dispose();
+        _scanCoordinator.CancelPending();
+        _viewTracker.CancelPending();
         base.OnFormClosed(e);
     }
 }

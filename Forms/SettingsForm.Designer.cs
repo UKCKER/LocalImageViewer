@@ -19,6 +19,7 @@ partial class SettingsForm
         cboOpenMode = new ComboBox();
         chkReopen = new CheckBox();
         chkHistory = new CheckBox();
+        chkSubfolders = new CheckBox();
         btnOk = new Button();
         btnCancel = new Button();
         ((System.ComponentModel.ISupportInitialize)trackBarThumbSize).BeginInit();
@@ -94,12 +95,22 @@ partial class SettingsForm
         chkHistory.Text = "记录浏览历史（预览时写入）";
         chkHistory.UseVisualStyleBackColor = true;
         // 
+        // chkSubfolders
+        // 
+        chkSubfolders.AutoSize = true;
+        chkSubfolders.Location = new Point(140, 190);
+        chkSubfolders.Name = "chkSubfolders";
+        chkSubfolders.Size = new Size(290, 23);
+        chkSubfolders.TabIndex = 7;
+        chkSubfolders.Text = "打开文件夹时包含子文件夹（递归扫描）";
+        chkSubfolders.UseVisualStyleBackColor = true;
+        // 
         // btnOk
         // 
-        btnOk.Location = new Point(232, 212);
+        btnOk.Location = new Point(232, 246);
         btnOk.Name = "btnOk";
         btnOk.Size = new Size(88, 31);
-        btnOk.TabIndex = 7;
+        btnOk.TabIndex = 8;
         btnOk.Text = "确定";
         btnOk.UseVisualStyleBackColor = true;
         btnOk.Click += btnOk_Click;
@@ -107,10 +118,10 @@ partial class SettingsForm
         // btnCancel
         // 
         btnCancel.DialogResult = DialogResult.Cancel;
-        btnCancel.Location = new Point(332, 212);
+        btnCancel.Location = new Point(332, 246);
         btnCancel.Name = "btnCancel";
         btnCancel.Size = new Size(88, 31);
-        btnCancel.TabIndex = 8;
+        btnCancel.TabIndex = 9;
         btnCancel.Text = "取消";
         btnCancel.UseVisualStyleBackColor = true;
         // 
@@ -120,9 +131,10 @@ partial class SettingsForm
         AutoScaleDimensions = new SizeF(7F, 17F);
         AutoScaleMode = AutoScaleMode.Font;
         CancelButton = btnCancel;
-        ClientSize = new Size(444, 264);
+        ClientSize = new Size(444, 298);
         Controls.Add(btnCancel);
         Controls.Add(btnOk);
+        Controls.Add(chkSubfolders);
         Controls.Add(chkHistory);
         Controls.Add(chkReopen);
         Controls.Add(cboOpenMode);
@@ -148,6 +160,7 @@ partial class SettingsForm
     private ComboBox cboOpenMode;
     private CheckBox chkReopen;
     private CheckBox chkHistory;
+    private CheckBox chkSubfolders;
     private Button btnOk;
     private Button btnCancel;
 }
