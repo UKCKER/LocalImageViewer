@@ -41,13 +41,25 @@ public class FileOperationService
 
     public void ExportList(IEnumerable<ImageItem> items, string csvPath)
     {
-        var sb = new StringBuilder();
-        sb.AppendLine("FileName,FilePath,Extension,FileSize,Width,Height,LastModified");
-        foreach (var it in items)
+        string tempPath = csvPath + ".tmp";
+        try
         {
-            sb.AppendLine($"{Csv(it.FileName)},{Csv(it.FilePath)},{Csv(it.Extension)},{it.FileSize},{it.Width},{it.Height},{it.LastModified:yyyy-MM-dd HH:mm:ss}");
+            using (var writer = new StreamWriter(tempPath, append: false, new UTF8Encoding(encoderShouldEmitUTF8Identifier: true)))
+            {
+                writer.WriteLine("FileName,FilePath,Extension,FileSize,Width,Height,LastModified");
+                foreach (var it in items)
+                {
+                    writer.WriteLine($"{Csv(it.FileName)},{Csv(it.FilePath)},{Csv(it.Extension)},{it.FileSize},{it.Width},{it.Height},{it.LastModified:yyyy-MM-dd HH:mm:ss}");
+                }
+            }
+            File.Move(tempPath, csvPath, overwrite: true);
         }
-        File.WriteAllText(csvPath, sb.ToString(), new UTF8Encoding(encoderShouldEmitUTF8Identifier: true));
+        catch
+        {
+            try { if (File.Exists(tempPath)) File.Delete(tempPath); }
+            catch { }
+            throw;
+        }
     }
 
     private static string Csv(string s)
