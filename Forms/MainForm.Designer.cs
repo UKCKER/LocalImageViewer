@@ -17,13 +17,18 @@ partial class MainForm
         mnuFile = new ToolStripMenuItem();
         tsmiOpenFolder = new ToolStripMenuItem();
         tsmiExportList = new ToolStripMenuItem();
+        tsmiExportSelected = new ToolStripMenuItem();
         tsmiSepFile = new ToolStripSeparator();
         tsmiExit = new ToolStripMenuItem();
         mnuImage = new ToolStripMenuItem();
         tsmiFavorite = new ToolStripMenuItem();
         tsmiEditTags = new ToolStripMenuItem();
+        tsmiBatchAddTag = new ToolStripMenuItem();
+        tsmiBatchRemoveTag = new ToolStripMenuItem();
+        tsmiSepImage = new ToolStripSeparator();
         tsmiRotate = new ToolStripMenuItem();
         tsmiDelete = new ToolStripMenuItem();
+        tsmiClearSelection = new ToolStripMenuItem();
         mnuView = new ToolStripMenuItem();
         tsmiRefresh = new ToolStripMenuItem();
         mnuHelp = new ToolStripMenuItem();
@@ -53,12 +58,26 @@ partial class MainForm
         numMinSize = new NumericUpDown();
         lblTo = new Label();
         numMaxSize = new NumericUpDown();
+        lblWidth = new Label();
+        numMinWidth = new NumericUpDown();
+        lblWidthTo = new Label();
+        numMaxWidth = new NumericUpDown();
+        lblHeight = new Label();
+        numMinHeight = new NumericUpDown();
+        lblHeightTo = new Label();
+        numMaxHeight = new NumericUpDown();
+        lblOrientation = new Label();
+        cboOrientation = new ComboBox();
+        lblSort = new Label();
+        cboSortField = new ComboBox();
+        cboSortDirection = new ComboBox();
         btnApplyFilter = new Button();
         btnClearFilter = new Button();
         listView1 = new ListView();
         imageList1 = new ImageList(components);
         statusStrip1 = new StatusStrip();
         tsLblCount = new ToolStripStatusLabel();
+        tsLblSelection = new ToolStripStatusLabel();
         tsLblStatus = new ToolStripStatusLabel();
         tsLblFolder = new ToolStripStatusLabel();
         menuStrip1.SuspendLayout();
@@ -70,6 +89,10 @@ partial class MainForm
         panelFilter.SuspendLayout();
         ((System.ComponentModel.ISupportInitialize)numMinSize).BeginInit();
         ((System.ComponentModel.ISupportInitialize)numMaxSize).BeginInit();
+        ((System.ComponentModel.ISupportInitialize)numMinWidth).BeginInit();
+        ((System.ComponentModel.ISupportInitialize)numMaxWidth).BeginInit();
+        ((System.ComponentModel.ISupportInitialize)numMinHeight).BeginInit();
+        ((System.ComponentModel.ISupportInitialize)numMaxHeight).BeginInit();
         statusStrip1.SuspendLayout();
         SuspendLayout();
         // 
@@ -84,7 +107,7 @@ partial class MainForm
         // 
         // mnuFile
         // 
-        mnuFile.DropDownItems.AddRange(new ToolStripItem[] { tsmiOpenFolder, tsmiExportList, tsmiSepFile, tsmiExit });
+        mnuFile.DropDownItems.AddRange(new ToolStripItem[] { tsmiOpenFolder, tsmiExportList, tsmiExportSelected, tsmiSepFile, tsmiExit });
         mnuFile.Name = "mnuFile";
         mnuFile.Size = new Size(44, 21);
         mnuFile.Text = "文件";
@@ -102,6 +125,12 @@ partial class MainForm
         tsmiExportList.Text = "导出全部结果为 CSV...";
         tsmiExportList.Click += tsmiExportList_Click;
         // 
+        // tsmiExportSelected
+        // 
+        tsmiExportSelected.Name = "tsmiExportSelected";
+        tsmiExportSelected.Text = "导出所选为 CSV...";
+        tsmiExportSelected.Click += tsmiExportSelected_Click;
+        // 
         // tsmiSepFile
         // 
         tsmiSepFile.Name = "tsmiSepFile";
@@ -114,7 +143,7 @@ partial class MainForm
         // 
         // mnuImage
         // 
-        mnuImage.DropDownItems.AddRange(new ToolStripItem[] { tsmiFavorite, tsmiEditTags, tsmiRotate, tsmiDelete });
+        mnuImage.DropDownItems.AddRange(new ToolStripItem[] { tsmiFavorite, tsmiEditTags, tsmiBatchAddTag, tsmiBatchRemoveTag, tsmiSepImage, tsmiRotate, tsmiDelete, tsmiClearSelection });
         mnuImage.Name = "mnuImage";
         mnuImage.Size = new Size(44, 21);
         mnuImage.Text = "图片";
@@ -132,6 +161,22 @@ partial class MainForm
         tsmiEditTags.Text = "编辑标签...";
         tsmiEditTags.Click += tsmiEditTags_Click;
         // 
+        // tsmiBatchAddTag
+        // 
+        tsmiBatchAddTag.Name = "tsmiBatchAddTag";
+        tsmiBatchAddTag.Text = "为所选批量添加标签...";
+        tsmiBatchAddTag.Click += tsmiBatchAddTag_Click;
+        // 
+        // tsmiBatchRemoveTag
+        // 
+        tsmiBatchRemoveTag.Name = "tsmiBatchRemoveTag";
+        tsmiBatchRemoveTag.Text = "从所选批量移除标签...";
+        tsmiBatchRemoveTag.Click += tsmiBatchRemoveTag_Click;
+        // 
+        // tsmiSepImage
+        // 
+        tsmiSepImage.Name = "tsmiSepImage";
+        // 
         // tsmiRotate
         // 
         tsmiRotate.Name = "tsmiRotate";
@@ -144,6 +189,13 @@ partial class MainForm
         tsmiDelete.ShortcutKeys = Keys.Delete;
         tsmiDelete.Text = "删除到回收站";
         tsmiDelete.Click += tsmiDelete_Click;
+        // 
+        // tsmiClearSelection
+        // 
+        tsmiClearSelection.Name = "tsmiClearSelection";
+        tsmiClearSelection.ShortcutKeys = Keys.Control | Keys.Shift | Keys.A;
+        tsmiClearSelection.Text = "取消选择";
+        tsmiClearSelection.Click += tsmiClearSelection_Click;
         // 
         // mnuView
         // 
@@ -278,7 +330,7 @@ partial class MainForm
         treeViewNav.HideSelection = false;
         treeViewNav.Location = new Point(0, 0);
         treeViewNav.Name = "treeViewNav";
-        treeViewNav.Size = new Size(244, 451);
+        treeViewNav.Size = new Size(244, 242);
         treeViewNav.TabIndex = 0;
         treeViewNav.AfterSelect += treeViewNav_AfterSelect;
         // 
@@ -294,12 +346,25 @@ partial class MainForm
         panelFilter.Controls.Add(numMinSize);
         panelFilter.Controls.Add(lblTo);
         panelFilter.Controls.Add(numMaxSize);
+        panelFilter.Controls.Add(lblWidth);
+        panelFilter.Controls.Add(numMinWidth);
+        panelFilter.Controls.Add(lblWidthTo);
+        panelFilter.Controls.Add(numMaxWidth);
+        panelFilter.Controls.Add(lblHeight);
+        panelFilter.Controls.Add(numMinHeight);
+        panelFilter.Controls.Add(lblHeightTo);
+        panelFilter.Controls.Add(numMaxHeight);
+        panelFilter.Controls.Add(lblOrientation);
+        panelFilter.Controls.Add(cboOrientation);
+        panelFilter.Controls.Add(lblSort);
+        panelFilter.Controls.Add(cboSortField);
+        panelFilter.Controls.Add(cboSortDirection);
         panelFilter.Controls.Add(btnApplyFilter);
         panelFilter.Controls.Add(btnClearFilter);
         panelFilter.Dock = DockStyle.Bottom;
-        panelFilter.Location = new Point(0, 451);
+        panelFilter.Location = new Point(0, 242);
         panelFilter.Name = "panelFilter";
-        panelFilter.Size = new Size(244, 215);
+        panelFilter.Size = new Size(244, 424);
         panelFilter.TabIndex = 1;
         // 
         // lblSearch
@@ -323,7 +388,7 @@ partial class MainForm
         // lblExt
         // 
         lblExt.AutoSize = true;
-        lblExt.Location = new Point(10, 62);
+        lblExt.Location = new Point(10, 60);
         lblExt.Name = "lblExt";
         lblExt.Size = new Size(34, 17);
         lblExt.TabIndex = 2;
@@ -333,7 +398,7 @@ partial class MainForm
         // 
         cboExtension.DropDownStyle = ComboBoxStyle.DropDownList;
         cboExtension.FormattingEnabled = true;
-        cboExtension.Location = new Point(10, 82);
+        cboExtension.Location = new Point(10, 80);
         cboExtension.Name = "cboExtension";
         cboExtension.Size = new Size(102, 27);
         cboExtension.TabIndex = 3;
@@ -341,7 +406,7 @@ partial class MainForm
         // lblDate
         // 
         lblDate.AutoSize = true;
-        lblDate.Location = new Point(122, 62);
+        lblDate.Location = new Point(122, 60);
         lblDate.Name = "lblDate";
         lblDate.Size = new Size(110, 17);
         lblDate.TabIndex = 4;
@@ -351,7 +416,7 @@ partial class MainForm
         // 
         dtpFrom.CustomFormat = "yyyy-MM-dd";
         dtpFrom.Format = DateTimePickerFormat.Custom;
-        dtpFrom.Location = new Point(122, 82);
+        dtpFrom.Location = new Point(122, 80);
         dtpFrom.Name = "dtpFrom";
         dtpFrom.ShowCheckBox = true;
         dtpFrom.Size = new Size(112, 27);
@@ -360,7 +425,7 @@ partial class MainForm
         // lblSize
         // 
         lblSize.AutoSize = true;
-        lblSize.Location = new Point(10, 116);
+        lblSize.Location = new Point(10, 112);
         lblSize.Name = "lblSize";
         lblSize.Size = new Size(104, 17);
         lblSize.TabIndex = 6;
@@ -369,7 +434,7 @@ partial class MainForm
         // numMinSize
         // 
         numMinSize.Increment = new decimal(new int[] { 100, 0, 0, 0 });
-        numMinSize.Location = new Point(10, 136);
+        numMinSize.Location = new Point(10, 132);
         numMinSize.Maximum = new decimal(new int[] { 1048576, 0, 0, 0 });
         numMinSize.Name = "numMinSize";
         numMinSize.Size = new Size(100, 27);
@@ -378,7 +443,7 @@ partial class MainForm
         // lblTo
         // 
         lblTo.AutoSize = true;
-        lblTo.Location = new Point(114, 140);
+        lblTo.Location = new Point(114, 136);
         lblTo.Name = "lblTo";
         lblTo.Size = new Size(17, 17);
         lblTo.TabIndex = 8;
@@ -387,28 +452,147 @@ partial class MainForm
         // numMaxSize
         // 
         numMaxSize.Increment = new decimal(new int[] { 100, 0, 0, 0 });
-        numMaxSize.Location = new Point(134, 136);
+        numMaxSize.Location = new Point(134, 132);
         numMaxSize.Maximum = new decimal(new int[] { 1048576, 0, 0, 0 });
         numMaxSize.Name = "numMaxSize";
         numMaxSize.Size = new Size(100, 27);
         numMaxSize.TabIndex = 9;
         // 
+        // lblWidth
+        // 
+        lblWidth.AutoSize = true;
+        lblWidth.Location = new Point(10, 164);
+        lblWidth.Name = "lblWidth";
+        lblWidth.Size = new Size(104, 17);
+        lblWidth.TabIndex = 10;
+        lblWidth.Text = "宽度范围 (px)";
+        // 
+        // numMinWidth
+        // 
+        numMinWidth.Increment = new decimal(new int[] { 100, 0, 0, 0 });
+        numMinWidth.Location = new Point(10, 184);
+        numMinWidth.Maximum = new decimal(new int[] { 100000, 0, 0, 0 });
+        numMinWidth.Name = "numMinWidth";
+        numMinWidth.Size = new Size(100, 27);
+        numMinWidth.TabIndex = 11;
+        // 
+        // lblWidthTo
+        // 
+        lblWidthTo.AutoSize = true;
+        lblWidthTo.Location = new Point(114, 188);
+        lblWidthTo.Name = "lblWidthTo";
+        lblWidthTo.Size = new Size(17, 17);
+        lblWidthTo.TabIndex = 12;
+        lblWidthTo.Text = "至";
+        // 
+        // numMaxWidth
+        // 
+        numMaxWidth.Increment = new decimal(new int[] { 100, 0, 0, 0 });
+        numMaxWidth.Location = new Point(134, 184);
+        numMaxWidth.Maximum = new decimal(new int[] { 100000, 0, 0, 0 });
+        numMaxWidth.Name = "numMaxWidth";
+        numMaxWidth.Size = new Size(100, 27);
+        numMaxWidth.TabIndex = 13;
+        // 
+        // lblHeight
+        // 
+        lblHeight.AutoSize = true;
+        lblHeight.Location = new Point(10, 216);
+        lblHeight.Name = "lblHeight";
+        lblHeight.Size = new Size(104, 17);
+        lblHeight.TabIndex = 14;
+        lblHeight.Text = "高度范围 (px)";
+        // 
+        // numMinHeight
+        // 
+        numMinHeight.Increment = new decimal(new int[] { 100, 0, 0, 0 });
+        numMinHeight.Location = new Point(10, 236);
+        numMinHeight.Maximum = new decimal(new int[] { 100000, 0, 0, 0 });
+        numMinHeight.Name = "numMinHeight";
+        numMinHeight.Size = new Size(100, 27);
+        numMinHeight.TabIndex = 15;
+        // 
+        // lblHeightTo
+        // 
+        lblHeightTo.AutoSize = true;
+        lblHeightTo.Location = new Point(114, 240);
+        lblHeightTo.Name = "lblHeightTo";
+        lblHeightTo.Size = new Size(17, 17);
+        lblHeightTo.TabIndex = 16;
+        lblHeightTo.Text = "至";
+        // 
+        // numMaxHeight
+        // 
+        numMaxHeight.Increment = new decimal(new int[] { 100, 0, 0, 0 });
+        numMaxHeight.Location = new Point(134, 236);
+        numMaxHeight.Maximum = new decimal(new int[] { 100000, 0, 0, 0 });
+        numMaxHeight.Name = "numMaxHeight";
+        numMaxHeight.Size = new Size(100, 27);
+        numMaxHeight.TabIndex = 17;
+        // 
+        // lblOrientation
+        // 
+        lblOrientation.AutoSize = true;
+        lblOrientation.Location = new Point(10, 268);
+        lblOrientation.Name = "lblOrientation";
+        lblOrientation.Size = new Size(90, 17);
+        lblOrientation.TabIndex = 18;
+        lblOrientation.Text = "方向 / 比例";
+        // 
+        // cboOrientation
+        // 
+        cboOrientation.DropDownStyle = ComboBoxStyle.DropDownList;
+        cboOrientation.FormattingEnabled = true;
+        cboOrientation.Location = new Point(10, 288);
+        cboOrientation.Name = "cboOrientation";
+        cboOrientation.Size = new Size(224, 27);
+        cboOrientation.TabIndex = 19;
+        // 
+        // lblSort
+        // 
+        lblSort.AutoSize = true;
+        lblSort.Location = new Point(10, 320);
+        lblSort.Name = "lblSort";
+        lblSort.Size = new Size(60, 17);
+        lblSort.TabIndex = 20;
+        lblSort.Text = "排序方式";
+        // 
+        // cboSortField
+        // 
+        cboSortField.DropDownStyle = ComboBoxStyle.DropDownList;
+        cboSortField.FormattingEnabled = true;
+        cboSortField.Location = new Point(10, 340);
+        cboSortField.Name = "cboSortField";
+        cboSortField.Size = new Size(132, 27);
+        cboSortField.TabIndex = 21;
+        cboSortField.SelectedIndexChanged += cboSort_SelectedIndexChanged;
+        // 
+        // cboSortDirection
+        // 
+        cboSortDirection.DropDownStyle = ComboBoxStyle.DropDownList;
+        cboSortDirection.FormattingEnabled = true;
+        cboSortDirection.Location = new Point(150, 340);
+        cboSortDirection.Name = "cboSortDirection";
+        cboSortDirection.Size = new Size(84, 27);
+        cboSortDirection.TabIndex = 22;
+        cboSortDirection.SelectedIndexChanged += cboSort_SelectedIndexChanged;
+        // 
         // btnApplyFilter
         // 
-        btnApplyFilter.Location = new Point(10, 174);
+        btnApplyFilter.Location = new Point(10, 382);
         btnApplyFilter.Name = "btnApplyFilter";
         btnApplyFilter.Size = new Size(104, 30);
-        btnApplyFilter.TabIndex = 10;
+        btnApplyFilter.TabIndex = 23;
         btnApplyFilter.Text = "筛选";
         btnApplyFilter.UseVisualStyleBackColor = true;
         btnApplyFilter.Click += btnApplyFilter_Click;
         // 
         // btnClearFilter
         // 
-        btnClearFilter.Location = new Point(122, 174);
+        btnClearFilter.Location = new Point(122, 382);
         btnClearFilter.Name = "btnClearFilter";
         btnClearFilter.Size = new Size(112, 30);
-        btnClearFilter.TabIndex = 11;
+        btnClearFilter.TabIndex = 24;
         btnClearFilter.Text = "清除条件";
         btnClearFilter.UseVisualStyleBackColor = true;
         btnClearFilter.Click += btnClearFilter_Click;
@@ -419,7 +603,7 @@ partial class MainForm
         listView1.HideSelection = false;
         listView1.LargeImageList = imageList1;
         listView1.Location = new Point(0, 0);
-        listView1.MultiSelect = false;
+        listView1.MultiSelect = true;
         listView1.Name = "listView1";
         listView1.Size = new Size(932, 666);
         listView1.TabIndex = 0;
@@ -436,7 +620,7 @@ partial class MainForm
         // 
         // statusStrip1
         // 
-        statusStrip1.Items.AddRange(new ToolStripItem[] { tsLblCount, tsLblStatus, tsLblFolder });
+        statusStrip1.Items.AddRange(new ToolStripItem[] { tsLblCount, tsLblSelection, tsLblStatus, tsLblFolder });
         statusStrip1.Location = new Point(0, 718);
         statusStrip1.Name = "statusStrip1";
         statusStrip1.Size = new Size(1180, 22);
@@ -447,10 +631,15 @@ partial class MainForm
         tsLblCount.Name = "tsLblCount";
         tsLblCount.Text = "共 0 张";
         // 
+        // tsLblSelection
+        // 
+        tsLblSelection.Name = "tsLblSelection";
+        tsLblSelection.Text = "已选 0 张";
+        // 
         // tsLblStatus
         // 
         tsLblStatus.Name = "tsLblStatus";
-        tsLblStatus.Size = new Size(800, 17);
+        tsLblStatus.Size = new Size(700, 17);
         tsLblStatus.Spring = true;
         tsLblStatus.Text = "就绪";
         tsLblStatus.TextAlign = ContentAlignment.MiddleLeft;
@@ -488,6 +677,10 @@ partial class MainForm
         panelFilter.PerformLayout();
         ((System.ComponentModel.ISupportInitialize)numMinSize).EndInit();
         ((System.ComponentModel.ISupportInitialize)numMaxSize).EndInit();
+        ((System.ComponentModel.ISupportInitialize)numMinWidth).EndInit();
+        ((System.ComponentModel.ISupportInitialize)numMaxWidth).EndInit();
+        ((System.ComponentModel.ISupportInitialize)numMinHeight).EndInit();
+        ((System.ComponentModel.ISupportInitialize)numMaxHeight).EndInit();
         statusStrip1.ResumeLayout(false);
         statusStrip1.PerformLayout();
         ResumeLayout(false);
@@ -498,13 +691,18 @@ partial class MainForm
     private ToolStripMenuItem mnuFile;
     private ToolStripMenuItem tsmiOpenFolder;
     private ToolStripMenuItem tsmiExportList;
+    private ToolStripMenuItem tsmiExportSelected;
     private ToolStripSeparator tsmiSepFile;
     private ToolStripMenuItem tsmiExit;
     private ToolStripMenuItem mnuImage;
     private ToolStripMenuItem tsmiFavorite;
     private ToolStripMenuItem tsmiEditTags;
+    private ToolStripMenuItem tsmiBatchAddTag;
+    private ToolStripMenuItem tsmiBatchRemoveTag;
+    private ToolStripSeparator tsmiSepImage;
     private ToolStripMenuItem tsmiRotate;
     private ToolStripMenuItem tsmiDelete;
+    private ToolStripMenuItem tsmiClearSelection;
     private ToolStripMenuItem mnuView;
     private ToolStripMenuItem tsmiRefresh;
     private ToolStripMenuItem mnuHelp;
@@ -534,12 +732,26 @@ partial class MainForm
     private NumericUpDown numMinSize;
     private Label lblTo;
     private NumericUpDown numMaxSize;
+    private Label lblWidth;
+    private NumericUpDown numMinWidth;
+    private Label lblWidthTo;
+    private NumericUpDown numMaxWidth;
+    private Label lblHeight;
+    private NumericUpDown numMinHeight;
+    private Label lblHeightTo;
+    private NumericUpDown numMaxHeight;
+    private Label lblOrientation;
+    private ComboBox cboOrientation;
+    private Label lblSort;
+    private ComboBox cboSortField;
+    private ComboBox cboSortDirection;
     private Button btnApplyFilter;
     private Button btnClearFilter;
     private ListView listView1;
     private ImageList imageList1;
     private StatusStrip statusStrip1;
     private ToolStripStatusLabel tsLblCount;
+    private ToolStripStatusLabel tsLblSelection;
     private ToolStripStatusLabel tsLblStatus;
     private ToolStripStatusLabel tsLblFolder;
 }

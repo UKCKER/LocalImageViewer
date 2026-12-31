@@ -11,8 +11,18 @@ public partial class TagEditDialog : Form
     public List<string> NewTagNames { get; } = new();
 
     public TagEditDialog(List<Tag> allTags, List<int> checkedTagIds)
+        : this(allTags, checkedTagIds, "编辑标签", "勾选要关联到当前图片的标签：", true)
+    {
+    }
+
+    public TagEditDialog(List<Tag> allTags, List<int> checkedTagIds, string title, string hint, bool allowNewTags)
     {
         InitializeComponent();
+
+        if (!string.IsNullOrEmpty(title)) Text = title;
+        if (!string.IsNullOrEmpty(hint)) lblHint.Text = hint;
+        txtNewTag.Visible = allowNewTags;
+        btnAddTag.Visible = allowNewTags;
 
         _tags = allTags ?? new List<Tag>();
         var checkedSet = new HashSet<int>(checkedTagIds ?? new List<int>());
