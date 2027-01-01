@@ -22,6 +22,7 @@ public class FileDiscoveryService
     {
         public List<string> Files { get; } = new();
         public List<string> FailedDirectories { get; } = new();
+        public List<string> SkippedLinkDirectories { get; } = new();
         public int SkippedLinks { get; set; }
     }
 
@@ -72,22 +73,24 @@ public class FileDiscoveryService
             foreach (string sub in subDirs)
             {
                 ct.ThrowIfCancellationRequested();
+                string fullSub = Path.GetFullPath(sub);
                 try
                 {
-                    FileAttributes attr = _getAttributes(sub);
+                    FileAttributes attr = _getAttributes(fullSub);
                     if ((attr & FileAttributes.ReparsePoint) != 0)
                     {
+                        if (!result.SkippedLinkDirectories.Contains(fullSub, StringComparer.OrdinalIgnoreCase))
+                            result.SkippedLinkDirectories.Add(fullSub);
                         result.SkippedLinks++;
                         continue;
                     }
                 }
                 catch (Exception ex) when (IsExpectedIoFailure(ex))
                 {
-                    AddFailed(result, failedSet, sub);
+                    AddFailed(result, failedSet, fullSub);
                     continue;
                 }
 
-                string fullSub = Path.GetFullPath(sub);
                 if (visited.Add(fullSub)) queue.Enqueue(fullSub);
             }
         }

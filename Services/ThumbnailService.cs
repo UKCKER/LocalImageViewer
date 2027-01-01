@@ -7,7 +7,7 @@ public class ThumbnailService
 {
     private readonly SemaphoreSlim _gate = new SemaphoreSlim(4, 4);
 
-    public Task<Bitmap> GetThumbnailAsync(ImageItem item, int thumbSize, CancellationToken ct)
+    public virtual Task<Bitmap> GetThumbnailAsync(ImageItem item, int thumbSize, CancellationToken ct)
     {
         return GetThumbnailAsync(item.FilePath, item.FileSize, item.LastModified, thumbSize, ct);
     }

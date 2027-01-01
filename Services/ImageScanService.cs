@@ -11,11 +11,27 @@ public class ImageScanService
 
     private readonly ImageRepository _imageRepo;
     private readonly FileDiscoveryService _discovery;
+    private readonly Func<string, ScannedFileInfo> _readFileInfo;
 
-    public ImageScanService(ImageRepository imageRepo, FileDiscoveryService discovery = null)
+    public ImageScanService(ImageRepository imageRepo, FileDiscoveryService discovery = null, Func<string, ScannedFileInfo> fileInfoReader = null)
     {
         _imageRepo = imageRepo;
         _discovery = discovery ?? new FileDiscoveryService();
+        _readFileInfo = fileInfoReader ?? ReadFileMetadata;
+    }
+
+    private static ScannedFileInfo ReadFileMetadata(string path)
+    {
+        FileAttributes attrs = File.GetAttributes(path);
+        if ((attrs & FileAttributes.Directory) != 0) return null;
+        var fi = new FileInfo(path);
+        return new ScannedFileInfo
+        {
+            FileName = fi.Name,
+            Extension = fi.Extension,
+            Length = fi.Length,
+            LastWriteTime = fi.LastWriteTime
+        };
     }
 
     public static string NormalizeFolder(string folder)
@@ -61,6 +77,7 @@ public class ImageScanService
 
         FileDiscoveryService.DiscoveryResult discovery = _discovery.Discover(fullFolder, options.IncludeSubfolders, ct);
         result.FailedDirectories.AddRange(discovery.FailedDirectories);
+        result.SkippedLinkDirectories.AddRange(discovery.SkippedLinkDirectories);
         result.SkippedLinkCount = discovery.SkippedLinks;
         List<string> files = discovery.Files;
 
@@ -89,16 +106,48 @@ public class ImageScanService
 
             if (seen.Contains(path) || kept.Contains(path)) continue;
 
-            FileInfo fi;
-            try { fi = new FileInfo(path); }
-            catch { continue; }
-            if (!fi.Exists) continue;
+            ScannedFileInfo meta;
+            try
+            {
+                meta = _readFileInfo(path);
+            }
+            catch (Exception ex) when (ex is FileNotFoundException || ex is DirectoryNotFoundException)
+            {
+                RecordDisappeared(result, path);
+                continue;
+            }
+            catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException || ex is System.Security.SecurityException)
+            {
+                kept.Add(path);
+                result.FailedMetadataCount++;
+                result.FailedFilePaths.Add(path);
+                if (existing.TryGetValue(path, out ImageItem keptRow) && keptRow.IsAvailable)
+                {
+                    result.AvailableCount++;
+                    if (result.Items != null) result.Items.Add(keptRow);
+                }
+                continue;
+            }
+            catch (Exception ex) when (ex is ArgumentException || ex is NotSupportedException)
+            {
+                kept.Add(path);
+                result.DecodeFailedCount++;
+                continue;
+            }
 
-            DateTime lastModified = fi.LastWriteTime;
+            if (meta == null)
+            {
+                RecordDisappeared(result, path);
+                continue;
+            }
+
+            string fileName = meta.FileName ?? Path.GetFileName(path);
+            string extension = (meta.Extension ?? Path.GetExtension(path)).ToLowerInvariant();
+            DateTime lastModified = meta.LastWriteTime;
 
             if (existing.TryGetValue(path, out ImageItem row))
             {
-                bool changed = row.FileSize != fi.Length
+                bool changed = row.FileSize != meta.Length
                                || Math.Abs((row.LastModified - lastModified).TotalSeconds) >= 1
                                || !row.IsAvailable;
 
@@ -113,12 +162,12 @@ public class ImageScanService
 
                 if (ImageLoader.TryGetSize(path, out int w, out int h))
                 {
-                    row.FileSize = fi.Length;
+                    row.FileSize = meta.Length;
                     row.Width = w;
                     row.Height = h;
                     row.LastModified = lastModified;
-                    row.Extension = fi.Extension.ToLowerInvariant();
-                    row.FileName = fi.Name;
+                    row.Extension = extension;
+                    row.FileName = fileName;
                     row.IsAvailable = true;
                     batch.Updates.Add(row);
                     seen.Add(path);
@@ -129,7 +178,7 @@ public class ImageScanService
                 else
                 {
                     kept.Add(path);
-                    result.KeptUnreadableCount++;
+                    result.DecodeFailedCount++;
                     if (row.IsAvailable)
                     {
                         result.AvailableCount++;
@@ -144,9 +193,9 @@ public class ImageScanService
                     var item = new ImageItem
                     {
                         FilePath = path,
-                        FileName = fi.Name,
-                        Extension = fi.Extension.ToLowerInvariant(),
-                        FileSize = fi.Length,
+                        FileName = fileName,
+                        Extension = extension,
+                        FileSize = meta.Length,
                         Width = w,
                         Height = h,
                         LastModified = lastModified,
@@ -161,7 +210,7 @@ public class ImageScanService
                 else
                 {
                     kept.Add(path);
-                    result.KeptUnreadableCount++;
+                    result.DecodeFailedCount++;
                 }
             }
 
@@ -171,9 +220,9 @@ public class ImageScanService
         FlushPending();
         ct.ThrowIfCancellationRequested();
 
-        var failedPrefixes = result.FailedDirectories
-            .Select(d => d.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar)
-            .ToList();
+        var protectedPrefixes = new List<string>();
+        AddDirectoryPrefixes(protectedPrefixes, result.FailedDirectories);
+        AddDirectoryPrefixes(protectedPrefixes, result.SkippedLinkDirectories);
         string folderPrefix = fullFolder.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
 
         var stale = new List<int>();
@@ -183,7 +232,7 @@ public class ImageScanService
             if (seen.Contains(kv.Key) || kept.Contains(kv.Key)) continue;
             if (!row.IsAvailable) continue;
             if (!FileInScope(kv.Key, folderPrefix, options.IncludeSubfolders)) continue;
-            if (failedPrefixes.Any(p => kv.Key.StartsWith(p, StringComparison.OrdinalIgnoreCase))) continue;
+            if (protectedPrefixes.Any(p => kv.Key.StartsWith(p, StringComparison.OrdinalIgnoreCase))) continue;
             stale.Add(row.ImageId);
         }
 
@@ -199,6 +248,23 @@ public class ImageScanService
         }
 
         return result;
+    }
+
+    private static void AddDirectoryPrefixes(List<string> prefixes, IEnumerable<string> directories)
+    {
+        foreach (string dir in directories)
+        {
+            string full = NormalizeFolder(dir);
+            if (string.IsNullOrEmpty(full)) continue;
+            string prefix = full.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+            if (!prefixes.Contains(prefix, StringComparer.OrdinalIgnoreCase)) prefixes.Add(prefix);
+        }
+    }
+
+    private static void RecordDisappeared(ScanResult result, string path)
+    {
+        result.DisappearedFileCount++;
+        result.DisappearedFilePaths.Add(path);
     }
 
     private static bool FileInScope(string filePath, string folderPrefix, bool includeSubfolders)
